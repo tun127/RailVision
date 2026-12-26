@@ -1,10 +1,12 @@
 # RailVision · 钢轨表面缺陷检测与标注质检
 
-[检测界面](docs/print/detection12.png)　·　[审核工作台](docs/print/review12.png)　·　[实验记录](docs/1.2实验与验收.md)　·　[架构与算法](docs/架构与算法.md)
+[检测界面](docs/print/detection12.png)　·　[审核操作指南](docs/标注审核.md)　·　[实验记录](docs/1.2实验与验收.md)　·　[架构与算法](docs/架构与算法.md)
 
 RailVision 给标注员提供一条可追溯的工作流程。模型先在钢轨图像上提出候选框，人工修正后，系统把原始预测、最终标注和质检提示分别保存。审核者可以导出 YOLO 数据、筛出困难样本，也可以打印一页复核单，说明某个框为什么被保留或删掉。
 
-![RailVision 标注审核工作台](docs/print/review12.png)
+![RailVision 1.3 标注审核工作台](docs/review13.png)
+
+**连续审核**　点击画布后，按 W 画框，F 聚焦小目标，方向键按原图像素微调，按住 H 对照原图。Enter 确认后自动切图，Ctrl+S 留给下一轮复核。右侧可开启“跳过已确认图片”。[快捷键与草稿规则](docs/标注审核.md)
 
 ## 一张图，两个候选框，为什么留下分数较低的那个？
 

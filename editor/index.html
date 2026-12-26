@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#d8e6f4;font:14px "Microsoft YaHei",sans-serif}
+header,footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:7px 0}
+button,select{background:#172942;color:inherit;border:1px solid #354961;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}
+button:hover,select:hover{border-color:#37d6e5}button.on,#confirm{color:#061628;background:#5ee3df;font-weight:bold}
+#stage{background:#07101d;display:grid;place-items:center;border:1px solid #253951;border-radius:9px}
+canvas{touch-action:none;cursor:crosshair;max-width:100%;max-height:62vh}
+.mute{color:#9caec5;font-size:13px}#hint{margin-right:auto}#del{color:#ffaf9f}
+</style>
+<header><button id="move" class="on">选择 / 移动</button><button id="add">＋ 画框</button>
+<select id="cls"></select><button id="del">删除</button><button id="undo">撤销</button>
+<button id="restore">采用模型框</button><label style="color:#ffd070"><input type="checkbox" id="ghost">叠加预测</label>
+<label id="refLabel" hidden style="color:#e8bbff"><input type="checkbox" id="reference">查看样例参考</label></header>
+<div id="stage"><canvas id="board"></canvas></div>
+<footer><select id="target"></select><span id="hint" class="mute"></span>
+<label id="negative" hidden><input type="checkbox" id="emptyOK">确认为无目标</label>
+<button id="save">保存待复核</button><button id="confirm">确认标注 ✓</button></footer>
+<script>
+const $=s=>document.getElementById(s), c=$('board'), ctx=c.getContext('2d'), pic=new Image();
+const send=(type,data={})=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...data},'*');
+let data,boxes=[],sel=-1,drag=null,history=[],mode='move',W,H;
+function size(){
+ if(!pic.naturalWidth)return;
+ const scale=Math.min(($('stage').clientWidth-2)/pic.naturalWidth,550/pic.naturalHeight);
+ W=c.width=Math.round(pic.naturalWidth*scale); H=c.height=Math.round(pic.naturalHeight*scale);
+ c.style.maxHeight='none'; paint();
+ send('setFrameHeight',{height:document.body.scrollHeight+4});
+}
+function rect(b){return [(b[1]-b[3]/2)*W,(b[2]-b[4]/2)*H,(b[1]+b[3]/2)*W,(b[2]+b[4]/2)*H]}
+function handles(b){const [x,y,r,s]=rect(b);return [[x,y],[r,y],[r,s],[x,s]]}
+function outline(b,i,ghost){
+ const [x,y,r,s]=rect(b),color=ghost?'#ffd070':i===sel?'#68ffe7':'#55afff';
+ ctx.strokeStyle=ctx.fillStyle=color;ctx.lineWidth=2;ctx.setLineDash(ghost?[5,4]:[]);
+ ctx.strokeRect(x,y,r-x,s-y);ctx.setLineDash([]);
+ if(i===sel&&!ghost) for(let [a,d] of handles(b))ctx.fillRect(a-4,d-4,8,8);
+ const txt=ghost?'AI '+data.names[b[0]]+' '+b[5].toFixed(2):(i+1)+' '+data.names[b[0]];
+ ctx.font='bold 13px sans-serif';const w=ctx.measureText(txt).width+10,u=Math.max(0,Math.min(W-w,x)),v=ghost?Math.min(H-20,s+3):Math.max(0,y-23);
+ ctx.fillRect(u,v,w,20);ctx.fillStyle='#07162b';ctx.fillText(txt,u+5,v+15);
+}
+function paint(){
+ $('negative').hidden=boxes.length>0;
+ if(boxes.length)$('emptyOK').checked=false;
+ if(!W)return;ctx.drawImage(pic,0,0,W,H);
+ if($('ghost').checked)data.pred.forEach((b,i)=>outline(b,i,true));
+ boxes.forEach((b,i)=>outline(b,i,false));
+ if($('reference').checked) for(const b of data.reference){
+   const [x,y,r,s]=rect(b);
+   ctx.strokeStyle=ctx.fillStyle='#ebb5ff';ctx.setLineDash([6,3]);
+   ctx.strokeRect(x-3,y-3,r-x+6,s-y+6);ctx.setLineDash([]);
+   const text='参考 '+data.names[b[0]];
+   ctx.font='bold 13px sans-serif';
+   const width=ctx.measureText(text).width+10;
+   const left=r+width+6<W?r+6:Math.max(0,x-width-6);
+   ctx.fillRect(left,y,width,20);ctx.fillStyle='#171627';ctx.fillText(text,left+5,y+15);
+ }
+ $('hint').textContent=boxes.length+' 个框 · '+(mode==='add'?'拖出矩形':$('reference').checked?'紫色为公开参考，不会写入标注':'拖角缩放 · Enter 确认');
+}
+function select(i){
+ sel=i;$('target').replaceChildren(new Option('未选中','-1'),...boxes.map((b,j)=>new Option('#'+(j+1)+' '+data.names[b[0]],j)));
+ $('target').value=i;if(i>=0)$('cls').value=boxes[i][0];paint();
+}
+function tool(m){
+ mode=m;for(let id of ['add','move'])$(id).classList.toggle('on',m===id);
+ if(m==='add')select(-1);paint();
+}
+function point(e){const b=c.getBoundingClientRect();return [Math.max(0,Math.min(W,(e.clientX-b.left)*W/b.width)),Math.max(0,Math.min(H,(e.clientY-b.top)*H/b.height))]}
+function backup(){history.push(JSON.stringify(boxes));if(history.length>60)history.shift()}
+function undo(){if(history.length){boxes=JSON.parse(history.pop());select(-1);tool('move')}}
+c.onpointerdown=e=>{
+ if(e.button!==0)return;c.setPointerCapture(e.pointerId);
+ const [x,y]=point(e);
+ if(mode==='add'){backup();boxes.push([+$('cls').value,x/W,y/H,0,0]);select(boxes.length-1);drag={corner:[x,y]};return}
+ if(sel>=0){
+ const pts=handles(boxes[sel]),k=pts.findIndex(([a,b])=>Math.hypot(a-x,b-y)<11);
+ if(k>=0){backup();drag={corner:pts[(k+2)%4]};return}
+ }
+ const i=boxes.findLastIndex(b=>{let [l,t,r,s]=rect(b);return x>=l&&x<=r&&y>=t&&y<=s});
+ select(i);if(i>=0){backup();drag={x,y,b:boxes[i].slice()}}
+};
+c.onpointermove=e=>{
+ if(!drag)return;const [x,y]=point(e),b=boxes[sel];
+ if(drag.corner){
+ const [a,d]=drag.corner;
+ boxes[sel]=[b[0],(a+x)/2/W,(d+y)/2/H,Math.abs(x-a)/W,Math.abs(y-d)/H];
+ }else{
+ b[1]=Math.max(b[3]/2,Math.min(1-b[3]/2,drag.b[1]+(x-drag.x)/W));
+ b[2]=Math.max(b[4]/2,Math.min(1-b[4]/2,drag.b[2]+(y-drag.y)/H));
+ }paint()
+};
+c.onpointerup=c.onpointercancel=()=>{if(!drag)return;drag=null;
+ if(boxes[sel][3]*W<2||boxes[sel][4]*H<2)undo();tool('move')};
+$('cls').onchange=()=>{if(sel>=0){backup();boxes[sel][0]=+$('cls').value;select(sel)}};
+$('target').onchange=()=>{tool('move');select(+$('target').value)};
+$('del').onclick=()=>{if(sel>=0){backup();boxes.splice(sel,1);select(-1)}};
+$('add').onclick=()=>tool('add');$('move').onclick=()=>tool('move');
+$('undo').onclick=undo;$('ghost').onchange=paint;$('reference').onchange=paint;
+document.addEventListener('keydown',e=>{
+ if(e.repeat||e.isComposing||drag||!data||!pic.complete)return;
+ if(e.key==='Enter'&&!e.target.closest('select,button,input')){
+   e.preventDefault();$('confirm').click();
+ }
+ if(e.ctrlKey&&e.key.toLowerCase()==='s'){e.preventDefault();$('save').click()}
+});
+$('restore').onclick=()=>{backup();boxes=data.pred.map(b=>b.slice(0,5));select(-1);tool('move')};
+for(const id of ['save','confirm'])$(id).onclick=()=>{
+ if(drag)return;
+ if(id==='confirm'&&!boxes.length&&!$('emptyOK').checked){$('hint').textContent='请先勾选“确认为无目标”';return}
+ send('setComponentValue',{dataType:'json',value:{rev:data.rev,id:data.id,boxes,confirm:id==='confirm'}});
+};
+window.onmessage=e=>{
+ if(e.source!==parent||e.data.type!=='streamlit:render')return;
+ const a=e.data.args;
+ $('refLabel').hidden=!a.reference?.length;
+ $('confirm').textContent=a.advance?'确认并下一张 →':'确认标注 ✓';
+ $('save').textContent=a.advance?'待复核并下一张':'保存待复核';
+ if(data&&a.id===data.id&&a.rev===data.rev){size();return}
+ data=a;boxes=structuredClone(a.boxes);history=[];sel=-1;
+ $('cls').replaceChildren(...a.names.map((n,i)=>new Option(n,i)));
+ $('restore').disabled=!a.ran;$('restore').style.opacity=a.ran?'1':'.4';
+ pic.onload=()=>{size();select(boxes.length?0:-1)};pic.src=a.img;
+};
+window.onresize=size;
+send('componentReady',{apiVersion:1});send('setFrameHeight',{height:660});
+</script></html>

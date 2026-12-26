@@ -127,14 +127,32 @@ class Library:
                 count += 1
         return count
 
+    @staticmethod
+    def _sample(row):
+        r = dict(row)
+        for key in ["info", "boxes", "errors", "pred", "run"]:
+            r[key] = json.loads(r[key])
+        return r
+
     def rows(self, sid):
-        result = []
-        for row in self.db.execute("SELECT * FROM samples WHERE sid=? ORDER BY id", (sid,)):
-            r = dict(row)
-            for key in ["info", "boxes", "errors", "pred", "run"]:
-                r[key] = json.loads(r[key])
-            result.append(r)
-        return result
+        return [self._sample(row) for row in self.db.execute(
+            "SELECT * FROM samples WHERE sid=? ORDER BY id", (sid,)
+        )]
+
+    def review_index(self, sid):
+        """导航及重图筛查只需要摘要，避免逐张解析整个库的预测和历史参数。"""
+        rows = self.db.execute(
+            "SELECT id,source,state,info FROM samples WHERE sid=? ORDER BY id", (sid,)
+        )
+        return [dict(row, info=json.loads(row["info"])) for row in rows]
+
+    def sample(self, sid, sample_id):
+        row = self.db.execute(
+            "SELECT * FROM samples WHERE sid=? AND id=?", (sid, sample_id)
+        ).fetchone()
+        if not row:
+            raise ValueError("当前数据集没有这张图")
+        return self._sample(row)
 
     def image(self, r):
         return decode((self.root / r["asset"]).read_bytes())
@@ -177,12 +195,12 @@ class Library:
                 (r["id"], "推理" if prediction else state, dump(payload)),
             )
 
-    def history(self, r):
+    def history(self, r, limit=-1):
         return [
             dict(time=t, event=e, data=json.loads(p))
             for t, e, p in self.db.execute(
-                "SELECT created,event,payload FROM history WHERE sample=? ORDER BY id DESC",
-                (r["id"],),
+                "SELECT created,event,payload FROM history WHERE sample=? ORDER BY id DESC LIMIT ?",
+                (r["id"], limit),
             )
         ]
 

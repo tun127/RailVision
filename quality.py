@@ -112,13 +112,14 @@ def pair(pred, gt, threshold, same=False):
 def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
     seen, hashes = {}, []
     for r in rows:
-        f, boxes, pred = r["info"], r["boxes"], r["pred"]
+        f = r["info"]
         # 审核时只需当前图的质检结果，前图仅用于重复比对，避免每次切图都跑全库两两比较。
         if only_id is not None and r["id"] != only_id:
             if f["width"] and f["sha"] not in seen:
                 seen[f["sha"]] = r["id"]
                 hashes.append((f["ph"], r["id"]))
             continue
+        boxes, pred = r["boxes"], r["pred"]
         issues = list(r["errors"])
 
         def flag(tag, reason):

@@ -1,0 +1,682 @@
+import base64
+import json
+import os
+import sqlite3
+from collections import Counter
+from pathlib import Path
+
+import cv2
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+
+from detector import BASE, RAIL, Detector
+from quality import DEFAULT, WEIGHTS, inspect, corners
+from store import Library, STATES, files, class_names
+
+st.set_page_config(
+    page_title="RailVision · 视觉质检", layout="wide", initial_sidebar_state="expanded"
+)
+os.chdir(BASE)
+editor = components.declare_component("rail_editor", path=str(BASE / "editor"))
+st.markdown(
+    """<style>
+[data-testid="stHeader"]{background:transparent;height:2.6rem}
+.block-container{padding-top:2.25rem;padding-bottom:2rem;max-width:1740px}
+[data-testid="stSidebar"]{background:#0e1c2e;border-right:1px solid #22344a}
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:1.8rem}
+[data-testid="stSidebar"] button{justify-content:flex-start;padding-left:16px;height:42px}
+[data-testid="stSidebar"] button[kind=secondary]{border:0;background:transparent;color:#b4c5da}
+[data-testid="stSidebar"] button[kind=primary]{background:#123e50;color:#6ff3e5;border-color:#236172}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:0.42rem}
+[data-testid="stMetric"]{background:linear-gradient(115deg,#162942,#102034);border:1px solid #223a54;
+padding:15px 20px;border-radius:12px}
+[data-testid="stMetricLabel"]{color:#9eb5cb}
+[data-testid="stMetricValue"]{font-weight:600;color:#eef7ff}
+[data-testid="stVerticalBlockBorderWrapper"]{border-color:#233950}
+h1{font-size:1.7rem;letter-spacing:.03rem;padding:0 0 .35rem}
+h3{font-size:1.08rem;padding:.2rem 0}
+small,.rv-muted{color:#90a8c1} .rv-k{color:#51ded8;letter-spacing:.16rem;font:bold 11px monospace}
+.rv-brand{font:bold 25px Arial;display:flex;gap:11px;align-items:center;margin:0 0 18px}
+.rv-brand svg{width:39px;height:39px}.rv-brand span{color:#53e4de}
+code{overflow-wrap:anywhere}
+</style>""",
+    unsafe_allow_html=True,
+)
+S = st.session_state
+pages = [
+    "数据总览",
+    "数据集管理",
+    "智能检测",
+    "标注审核",
+    "数据质检",
+    "困难样本",
+    "模型评估",
+    "系统设置",
+]
+icons = [
+    "dashboard",
+    "folder_open",
+    "center_focus_strong",
+    "edit_square",
+    "fact_check",
+    "filter_alt",
+    "monitoring",
+    "tune",
+]
+for key, value in dict(page=0, focus=None, cfg=DEFAULT.copy(), weights=WEIGHTS.copy()).items():
+    S.setdefault(key, value)
+
+
+def go_to(page, focus=None):
+    S.page = page
+    if focus is not None:
+        S.focus = focus
+    st.rerun()
+
+
+def flash(msg):
+    S.msg = msg
+    st.rerun()
+
+
+@st.cache_resource(max_entries=2)
+def load(path, mtime):
+    return Detector(path)
+
+
+def title(r):
+    return f"#{r['id']}  {Path(r['source']).name}"
+
+
+def draw(img, boxes, names):
+    out = img.copy()
+    h, w = out.shape[:2]
+    k = max(1, round(min(w, h) / 360))
+    for b in boxes:
+        x, y, u, v = corners(b)
+        x, y, u, v = int(x * w), int(y * h), int(u * w), int(v * h)
+        color = [(192, 242, 49), (0, 185, 255), (255, 150, 110), (210, 110, 244)][b[0] % 4]
+        txt = names[b[0]] if names[b[0]].isascii() else "ID " + str(b[0])
+        if len(b) > 5:
+            txt += f" {b[5]:.2f}"
+        cv2.rectangle(out, (x, y), (u, v), color, k + 1)
+        scale = 0.46 * k
+        tw, th = cv2.getTextSize(txt, 0, scale, k)[0]
+        px = max(0, min(x, w - tw - 8))
+        py = max(th + 7, y - 2)
+        cv2.rectangle(out, (px, py - th - 7), (px + tw + 7, py), color, -1)
+        cv2.putText(out, txt, (px + 3, py - 4), 0, scale, (19, 26, 34), k, cv2.LINE_AA)
+    return out
+
+
+def show(img, caption=None):
+    if img is None:
+        st.error("图片无法解码")
+    else:
+        st.image(img, channels="BGR", caption=caption, width="stretch")
+
+
+def cards(items, n=4):
+    cols = st.columns(n)
+    for i, r in enumerate(items):
+        with cols[i % n].container(border=True):
+            img = lib.image(r)
+            show(draw(img, r["boxes"], names) if img is not None else None)
+            f = r["info"]
+            st.write(title(r))
+            keys = "、".join(sorted({names[b[0]] for b in r["boxes"]}))
+            st.caption(
+                f'{f["width"]} × {f["height"]}　·　{len(r["boxes"])} 框　·　{r["state"]}　{keys}'
+            )
+            a, b = st.columns(2)
+            if a.button("检测", key=f"d{r['id']}", width="stretch"):
+                go_to(2, r["id"])
+            if b.button("审核", key=f"a{r['id']}", width="stretch"):
+                go_to(3, r["id"])
+
+
+def pick(items):
+    if not items:
+        st.info("当前没有符合条件的图片")
+        st.stop()
+    ids = {r["id"]: r for r in items}
+    keys = list(ids)
+    # 首次演示从有额外候选框的真实案例开始，保留其它图片的顺序。
+    initial = (
+        1 if len(items) > 1 and items[1]["source"] == str(Path("sample/images/val_0001.jpg")) else 0
+    )
+    # 直接进审核从第一张开始；从检测或质检进入则保留选中的图。
+    idx = keys.index(S.focus) if S.focus in ids else (0 if S.page == 3 else initial)
+    a, b, c = st.columns([6, 1, 1], vertical_alignment="bottom")
+    k = a.selectbox(
+        "定位图片",
+        keys,
+        index=idx,
+        format_func=lambda i: title(ids[i]) + "　·　" + ids[i]["state"],
+        key=f"pick{sid}_{S.page}_{idx}",
+    )
+    S.focus = k
+    pos = keys.index(k)
+    if b.button("上一张", disabled=pos == 0, width="stretch"):
+        go_to(S.page, keys[pos - 1])
+    if c.button("下一张", disabled=pos == len(keys) - 1, width="stretch"):
+        go_to(S.page, keys[pos + 1])
+    return ids[k]
+
+
+def summary():
+    done = sum(r["state"] == STATES[3] for r in rows)
+    values = [
+        ("图片总数", len(rows)),
+        ("工作标注框", sum(len(r["boxes"]) for r in rows)),
+        ("已确认", f"{done} / {len(rows)}"),
+        ("有质检提示", sum(bool(r["issues"]) for r in rows)),
+    ]
+    for col, (label, v) in zip(st.columns(4), values):
+        col.metric(label, v)
+    left, right = st.columns([1.5, 1])
+    with left.container(border=True):
+        st.subheader("类别分布 · 工作标注")
+        counts = Counter(b[0] for r in rows for b in r["boxes"])
+        vals = [counts[i] for i in range(len(names))]
+        fig = go.Figure(
+            go.Bar(
+                y=names,
+                x=vals,
+                orientation="h",
+                text=vals,
+                textposition="outside",
+                marker_color=["#33d3c8", "#60a5fa", "#eeb761"] * max(1, len(names)),
+                width=0.46,
+            )
+        )
+        fig.update_layout(
+            height=202,
+            margin=dict(l=95, r=24, t=6, b=27),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            xaxis=dict(range=[0, max(vals) * 1.23 + 1], gridcolor="#233549"),
+            yaxis=dict(autorange="reversed", type="category"),
+            font=dict(color="#bed0e5"),
+        )
+        st.plotly_chart(fig, use_container_width=True, theme=None, config={"displayModeBar": False})
+    with right.container(border=True):
+        st.subheader("复核进度")
+        for state in STATES:
+            value = sum(r["state"] == state for r in rows)
+            st.progress(value / max(1, len(rows)), text=f"{state}　 {value} 张")
+    st.subheader("样本预览")
+    cards(sorted(rows, key=lambda r: -len(r["boxes"]))[:4])
+
+
+def manage():
+    with st.expander("导入图片或 YOLO 目录", expanded=not rows):
+        path = st.text_input("本机路径", placeholder=r"D:\datasets\rail 或单张图片路径")
+        uploads = st.file_uploader(
+            "或上传多张图片和同名 TXT",
+            type=["jpg", "jpeg", "png", "bmp", "webp", "txt"],
+            accept_multiple_files=True,
+        )
+        st.caption(
+            "优先读取本机路径。支持 images/train ↔ labels/train、train/images ↔ train/labels 及图片旁同名 TXT。重复导入将保留副本。"
+        )
+        if st.button("导入当前数据集", type="primary"):
+            if path:
+                ns = class_names(path)
+                if ns and ns != names:
+                    st.error("目录类别顺序不一致，请在系统设置中新建匹配的数据集")
+                    return
+                items = files(path)
+            else:
+                labels = {
+                    Path(u.name).stem: u.getvalue().decode("utf-8-sig", errors="replace")
+                    for u in uploads
+                    if u.name.lower().endswith(".txt")
+                }
+                items = (
+                    (u.name, u.getvalue(), labels.get(Path(u.name).stem))
+                    for u in uploads
+                    if not u.name.lower().endswith(".txt")
+                )
+            n = lib.add(sid, items)
+            flash(f"已导入 {n} 张图片" if n else "没有找到支持的图片")
+    a, b, c = st.columns([2, 1, 1])
+    q = a.text_input("按文件名搜索")
+    status = b.selectbox("审核状态", ["全部"] + STATES)
+    cat = c.selectbox("类别", ["全部"] + names)
+    view = [
+        r
+        for r in rows
+        if q.lower() in title(r).lower()
+        and status in ("全部", r["state"])
+        and (cat == "全部" or any(names[x[0]] == cat for x in r["boxes"]))
+    ]
+    ready = [r for r in view if r["state"] == STATES[3] and not r["blocked"]]
+    left, right = st.columns([3, 1], vertical_alignment="bottom")
+    page = left.number_input(
+        f"共 {len(view)} 张　·　页码（每页 12 张）", 1, max(1, (len(view) + 11) // 12)
+    )
+    if ready:
+        right.download_button(
+            f"导出已确认 YOLO · {len(ready)} 张",
+            lib.export(ready, names),
+            "rail_train.zip",
+            type="primary",
+        )
+    else:
+        right.caption("确认标注并消除阻断问题后可导出")
+    printable_rows = [r for r in ready if r["run"]]
+    if printable_rows:
+        with st.expander("导出 A4 复核单 · 模型候选与人工确认对照"):
+            from review_sheet import printable
+
+            chosen = st.selectbox("选择已确认且有预测记录的图片", printable_rows, format_func=title)
+            st.download_button(
+                "下载复核单",
+                printable(chosen, names, lib.image(chosen)),
+                f"RailVision_{chosen['id']:06}.html",
+                "text/html",
+            )
+            st.caption("用浏览器打开下载的文件，按 Ctrl+P 选择 A4，关闭浏览器页眉和页脚。")
+    cards(view[(page - 1) * 12 : page * 12])
+
+
+def detect():
+    r = pick([x for x in rows if x["info"]["width"]])
+    left, right = st.columns([3.4, 1])
+    with right.container(border=True):
+        st.subheader("推理参数")
+        models = sorted(Path("models").glob("*.pt"))
+        pair_paths = [Path("models/rail_s.pt"), Path("models/rail_refined.pt")]
+        dual = "双模型复核"
+        choices = ([dual] if names == RAIL and all(p.exists() for p in pair_paths) else []) + models
+        model = st.selectbox(
+            "本地权重", choices, format_func=lambda p: p if isinstance(p, str) else p.name
+        )
+        if model is None:
+            st.info("请在 models 中放入可信 .pt 文件")
+            return
+        if model == dual:
+            st.caption("YOLOv8s + YOLOv8n，各看原图和镜像。四次前向，分数为同类支持分的平均。")
+        elif model.name == "rail_s.pt":
+            st.caption("钢轨三类 · YOLOv8s · 2,864 张训练图")
+        elif model.name in ("yolov8n.pt", "yolov8s.pt"):
+            st.warning("COCO 通用演示，不能识别钢轨缺陷")
+        elif model.name == "rail_best.pt":
+            st.caption("钢轨三类 · YOLOv8n · 首轮训练")
+        elif model.name == "rail_refined.pt":
+            st.caption("钢轨三类 · 继续微调 · 评估页可对比两版")
+        else:
+            st.caption("自备权重，需核对类别及适用范围")
+        conf = st.slider(
+            "融合分数" if model == dual else "Confidence",
+            0.01,
+            0.95,
+            0.30 if model == dual else 0.25,
+            0.01,
+        )
+        if model == dual:
+            st.caption("0.30 减少候选框 · 0.20 找回更多目标。分数不是缺陷发生概率。")
+        nms = st.slider("NMS IoU", 0.05, 0.95, 0.50, 0.05)
+        size = st.select_slider("输入尺寸", [320, 416, 512, 640], value=416)
+        scope = st.selectbox("处理范围", ["当前图片", "所有未标注", "全部可读图片"])
+        st.caption("调整后点击推理。已有人工作业或导入标签时，只更新预测。")
+        if st.button("运行推理", type="primary", width="stretch"):
+            if model == dual:
+                from consensus import Consensus
+
+                det = Consensus([load(str(p.resolve()), p.stat().st_mtime_ns) for p in pair_paths])
+            else:
+                det = load(str(model.resolve()), model.stat().st_mtime_ns)
+            if det.names != names:
+                st.error("类别字典不符。请在设置中按此模型新建数据集。")
+            else:
+                batch = (
+                    [r]
+                    if scope == "当前图片"
+                    else [
+                        x
+                        for x in rows
+                        if x["info"]["width"]
+                        and (scope == "全部可读图片" or x["state"] == STATES[0])
+                    ]
+                )
+                bar = st.progress(0)
+                for i, x in enumerate(batch):
+                    pred, meta = det.predict(lib.image(x), conf, nms, size)
+                    lib.update(x, pred, run=meta)
+                    bar.progress((i + 1) / len(batch))
+                flash(f"真实推理完成，共 {len(batch)} 张。原始预测已存档")
+        if st.button("进入标注审核", width="stretch"):
+            go_to(3, r["id"])
+    with left:
+        run = r["run"]
+        if run:
+            for col, (k, v) in zip(
+                st.columns(3),
+                [
+                    ("目标数量", len(r["pred"])),
+                    ("网络耗时", f'{run["network_ms"]} ms'),
+                    ("调用总耗时", f'{run["ms"]} ms'),
+                ],
+            ):
+                col.metric(k, v)
+            st.caption(
+                f'最近一次结果 · {run["model"]}　{run["device"]}　Conf {run["conf"]}　IoU {run["iou"]}　{run["size"]} px'
+            )
+        else:
+            st.info("尚未推理，请在右侧选择权重与范围")
+        img = lib.image(r)
+        a, b = st.columns(2)
+        with a:
+            show(img, "原始图像")
+        with b:
+            show(draw(img, r["pred"], names), "模型预测" if run else "等待推理")
+        if r["pred"]:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "类别": names[p[0]],
+                            "融合分数" if "views" in run else "置信度": round(p[5], 4),
+                            "分级": (
+                                "低"
+                                if p[5] < S.cfg["low"]
+                                else "高" if p[5] >= S.cfg["high"] else "中"
+                            ),
+                            "中心 x": round(p[1], 4),
+                            "中心 y": round(p[2], 4),
+                            "宽": round(p[3], 4),
+                            "高": round(p[4], 4),
+                        }
+                        for p in r["pred"]
+                    ]
+                ),
+                hide_index=True,
+                width="stretch",
+            )
+
+
+def demo_reference(r):
+    """仅对原图摘要相同的公开样例开放参考层，绝不写入工作标注。"""
+    import hashlib
+    from quality import parse
+
+    name = Path(r["source"]).name
+    example = BASE / "sample/images" / name
+    label = BASE / "sample/reference" / (Path(name).stem + ".txt")
+    if names != RAIL or not example.is_file() or not label.is_file():
+        return []
+    if hashlib.sha256(example.read_bytes()).hexdigest() != r["info"]["sha"]:
+        return []
+    return parse(label.read_text(encoding="utf-8"), len(names))[0]
+
+
+def review():
+    items = [row for row in rows if row["info"]["width"]]
+    r = pick(items)
+    pos = next(i for i, item in enumerate(items) if item["id"] == r["id"])
+    nxt = items[pos + 1] if pos + 1 < len(items) else None
+    inspect(rows, S.cfg, S.weights, only_id=r["id"])
+    left, right = st.columns([3.2, 1])
+    with right.container(border=True):
+        st.subheader(f"复核进度　{pos + 1} / {len(items)}")
+        S.advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
+        if "saved_note" in S:
+            st.toast(S.pop("saved_note"), icon="✅")
+        if not nxt:
+            st.caption("已到最后一张，保存后停留在本图。")
+        st.caption(f'{r["state"]}　·　版本 {r["rev"]}　·　原始预测 {len(r["pred"])} 个')
+        if r["errors"] and r["original"] is not None:
+            st.warning("原文件有非法行，画布只显示合法框。请对照下方原文补全后保存。")
+            st.code(r["original"])
+        for tag, detail in r["issues"][:8]:
+            st.caption(f"• {tag}　{detail}")
+        if not r["issues"]:
+            st.success("当前规则未发现异常")
+        if names == RAIL and r["run"]:
+            st.caption("蓝绿实框是要交付的标注。勾选“叠加预测”可对比橙色模型框。")
+        if st.button("返回智能检测", width="stretch"):
+            go_to(2, r["id"])
+        with st.expander("原始标签与版本历史"):
+            st.text(r["source"])
+            st.code(r["original"] if r["original"] is not None else "无源标签")
+            st.json(lib.history(r), expanded=False)
+    with left:
+        encoded = base64.b64encode(cv2.imencode(".png", lib.image(r))[1]).decode()
+        event = editor(
+            img="data:image/png;base64," + encoded,
+            names=names,
+            boxes=r["boxes"],
+            pred=r["pred"],
+            id=r["id"],
+            rev=r["rev"],
+            ran=bool(r["run"]),
+            advance=bool(S.advance and nxt),
+            reference=demo_reference(r),
+            key=f'canvas{r["id"]}_{r["rev"]}',
+            default=None,
+        )
+        if event and event["id"] == r["id"] and event["rev"] == r["rev"]:
+            # 写入异常或版本冲突时绝不切图。用已提交图的 ID 校验事件，防止重复提交。
+            lib.update(r, event["boxes"], confirm=event["confirm"])
+            action = "标注已确认" if event["confirm"] else "已保存待复核"
+            note = f"{title(r)} · {action}"
+            if S.advance and nxt:
+                S.focus = nxt["id"]
+                note += "，已切到下一张"
+            elif not nxt:
+                note += "，这是最后一张"
+            S.saved_note = note
+            st.rerun()
+
+
+def check(hard=False):
+    tags = sorted({i[0] for r in rows for i in r["issues"]})
+    st.caption(
+        "模型分歧仅供人工核查。评分为命中条件的权重之和，每类至多计一次。"
+        if hard
+        else "导入和保存时自动检查。模型建议仅供参考，明确的空标签按负样本处理。"
+    )
+    a, b = st.columns([2, 1])
+    choice = a.multiselect(
+        "包含任一条件" if hard else "问题类型（可多选）", list(WEIGHTS) if hard else tags
+    )
+    scope = b.selectbox("筛选", ["仅命中", "全部", "仅阻断"] if not hard else ["仅命中", "全部"])
+    records = []
+    for r in rows:
+        hits = r["reasons"] if hard else {x[0] for x in r["issues"]}
+        if choice and set(hits).isdisjoint(choice):
+            continue
+        if (scope == "仅命中" and not hits) or (scope == "仅阻断" and not r["blocked"]):
+            continue
+        records.append(r)
+    if hard:
+        records.sort(key=lambda x: -x["score"])
+    line = []
+    for r in records:
+        base = {"图片": title(r), "状态": r["state"]}
+        if hard:
+            line.append(
+                {
+                    **base,
+                    "评分": r["score"],
+                    "贡献": " / ".join(f"{k} +{v}" for k, v in r["reasons"].items()),
+                    "来源": r["source"],
+                }
+            )
+        else:
+            for tag, note in r["issues"] or [["通过", ""]]:
+                if not choice or tag in choice:
+                    line.append({**base, "问题": tag, "说明": note, "来源": r["source"]})
+    if not line:
+        st.info("当前筛选没有记录")
+        return
+    table = pd.DataFrame(line)
+    a, b = st.columns([2, 1])
+    with a:
+        st.subheader(f"命中 {len(records)} 张　·　{len(line)} 条记录")
+        st.dataframe(table, hide_index=True, width="stretch", height=390)
+        # 防止外部文件名或路径在电子表格中被解释为公式
+        csv = table.map(
+            lambda x: "'" + x if isinstance(x, str) and x.startswith(("=", "+", "-", "@")) else x
+        )
+        st.download_button(
+            "导出筛选结果 CSV", csv.to_csv(index=False).encode("utf-8-sig"), "quality.csv"
+        )
+        if hard:
+            st.download_button(
+                "导出困难样本及标签 ZIP",
+                lib.export(records, names, True),
+                "review_only.zip",
+                type="primary",
+            )
+    with b.container(border=True):
+        r = st.selectbox("按编号查看原图", records, format_func=title)
+        st.caption(r["source"])
+        img = lib.image(r)
+        if img is not None:
+            overlay = st.checkbox("显示工作框", value=True)
+            show(draw(img, r["boxes"], names) if overlay else img)
+            if st.button("进入标注审核", type="primary", width="stretch"):
+                go_to(3, r["id"])
+        else:
+            st.error("损坏文件，请核查源路径")
+        for tag, note in r["issues"]:
+            st.caption(f"{tag}　·　{note}")
+
+
+def settings():
+    left, right = st.columns(2)
+    with left.container(border=True):
+        st.subheader("新建数据集")
+        title_new = st.text_input("数据集名称")
+        source = st.radio(
+            "类别顺序来源", ["手动填写", "读取 YOLO 目录", "读取本地模型"], horizontal=True
+        )
+        if source == "手动填写":
+            ns = [
+                x.strip()
+                for x in st.text_input("英文逗号分隔，ID 从 0 开始", ",".join(RAIL)).split(",")
+            ]
+        elif source == "读取 YOLO 目录":
+            path = st.text_input("含 data.yaml 或 classes.txt 的目录")
+            ns = class_names(path) if path else []
+        else:
+            p = st.selectbox(
+                "权重", sorted(Path("models").glob("*.pt")), format_func=lambda x: x.name
+            )
+            ns = load(str(p.resolve()), p.stat().st_mtime_ns).names if p else []
+        if ns:
+            st.caption("　".join(f"{i} {n}" for i, n in enumerate(ns)))
+        if st.button("创建并切换", type="primary", disabled=not ns):
+            S.newset = lib.create(title_new, ns)
+            S.focus = None
+            go_to(1)
+        st.subheader("本机运行")
+        st.caption(
+            "将可信的 YOLO 检测 .pt 放入 models 后刷新。加载未知来源的权重存在执行恶意代码的风险。"
+        )
+        st.code(str(BASE))
+        st.caption("配置仅在本次浏览器会话内生效；数据与标注历史保存在 runtime/library。")
+    with right.container(border=True):
+        st.subheader("质检阈值")
+        labels = [
+            "模糊下限",
+            "灰度下限",
+            "灰度上限",
+            "最短边 px",
+            "pHash 距离上限",
+            "高重叠 IoU",
+            "小目标面积比",
+            "密集数量",
+            "低置信分界",
+            "高置信分界",
+            "匹配 IoU",
+        ]
+        with st.form("thresholds"):
+            cfg = {}
+            columns = st.columns(2)
+            for i, (k, label) in enumerate(zip(DEFAULT, labels)):
+                if type(DEFAULT[k]) == float:
+                    cfg[k] = columns[i % 2].number_input(
+                        label,
+                        0.0001,
+                        1.0,
+                        S.cfg[k],
+                        0.0005 if k == "small" else 0.05,
+                        format="%.4f",
+                    )
+                else:
+                    cfg[k] = columns[i % 2].number_input(
+                        label, 1 if k == "dense" else 0, 100000, S.cfg[k]
+                    )
+            st.subheader("困难度权重")
+            wcols = st.columns(2)
+            weights = {
+                k: wcols[i % 2].number_input(k, 0, 100, v)
+                for i, (k, v) in enumerate(S.weights.items())
+            }
+            if st.form_submit_button("应用并重算", type="primary"):
+                if (
+                    cfg["low"] >= cfg["high"]
+                    or cfg["dark"] >= cfg["bright"]
+                    or cfg["bright"] > 255
+                    or cfg["near"] > 64
+                    or cfg["match"] < 0.1
+                ):
+                    st.error("分界需递增，灰度不超过 255，哈希距离不超过 64，匹配 IoU ≥ 0.1")
+                else:
+                    S.cfg, S.weights = cfg, weights
+                    flash("规则已应用")
+
+
+def evaluation():
+    from evaluation import panel
+
+    panel(show, draw)
+
+
+lib = Library(Path(os.environ.get("RV_HOME", "runtime/library")))
+if not lib.sets():
+    demo = lib.create("钢轨表面缺陷 · RSD", RAIL)
+    lib.add(demo, files("sample"))
+sets = lib.sets()
+if "newset" in S:
+    S.dataset = S.pop("newset")
+with st.sidebar:
+    st.markdown(
+        """<div class="rv-brand"><svg viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="11" fill="#16475a"/><path d="M16 8L8 32M24 8L32 32M13 16H27M10 24H30" fill="none" stroke="#5ce9e0" stroke-width="3.2"/></svg>
+    <div>Rail<span>Vision</span></div></div>""",
+        unsafe_allow_html=True,
+    )
+    sid = st.selectbox("当前数据集", list(sets), format_func=lambda x: sets[x][0], key="dataset")
+    names = sets[sid][1]
+    st.divider()
+    for i, name in enumerate(pages):
+        if st.button(
+            name,
+            icon=f":material/{icons[i]}:",
+            type="primary" if S.page == i else "secondary",
+            width="stretch",
+        ):
+            go_to(i)
+    st.divider()
+    st.caption("●　本地工作区　 /　 SQLite")
+    st.caption(f"共 {len(names)} 类　·　RailVision 1.2")
+try:
+    rows = lib.rows(sid)
+    if S.page in (0, 1, 4, 5):
+        inspect(rows, S.cfg, S.weights)
+    st.markdown(f'<div class="rv-k">RAILVISION　 /　 0{S.page+1}</div>', unsafe_allow_html=True)
+    st.title(pages[S.page])
+    if "msg" in S:
+        st.success(S.pop("msg"))
+    [summary, manage, detect, review, check, lambda: check(True), evaluation, settings][S.page]()
+except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError) as e:
+    st.error(f"操作未完成，请检查输入与文件权限。{e}")
+finally:
+    lib.db.close()

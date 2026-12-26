@@ -1,0 +1,231 @@
+"""单机 SQLite 存储。原图以内容摘要命名，预测与编辑分别保留历史。"""
+
+import io
+import json
+import sqlite3
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+import yaml
+
+from quality import features, parse, yolo
+
+SUFFIX = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+STATES = ["未标注", "已预标注", "待复核", "已确认"]
+
+
+def decode(raw):
+    if not raw:
+        return None
+    try:
+        return cv2.imdecode(
+            np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
+        )
+    except cv2.error:
+        return None
+
+
+def files(path):
+    root = Path(path.strip().strip('"'))
+    if not path.strip() or not root.exists():
+        raise ValueError("请输入本机有效目录或图片路径")
+    for p in sorted(root.rglob("*")) if root.is_dir() else [root]:
+        if p.suffix.lower() not in SUFFIX or not p.is_file():
+            continue
+        label = p.with_suffix(".txt")
+        for parent in p.parents:
+            if parent.name.lower() == "images":
+                other = parent.parent / "labels" / label.relative_to(parent)
+                if other.is_file():
+                    label = other
+                break
+        yield str(p), p.read_bytes(), (
+            label.read_text(encoding="utf-8-sig", errors="replace") if label.exists() else None
+        )
+
+
+def class_names(path):
+    root = Path(path.strip().strip('"'))
+    for name in ("data.yaml", "dataset.yaml", "classes.txt"):
+        p = root / name
+        if p.is_file():
+            text = p.read_text(encoding="utf-8-sig")
+            names = text.splitlines() if name.endswith("txt") else yaml.safe_load(text)["names"]
+            if isinstance(names, dict):
+                names = [names[i] for i in range(len(names))]
+            return [str(s).strip() for s in names if str(s).strip()]
+
+
+def dump(x):
+    return json.dumps(x, ensure_ascii=False, allow_nan=False)
+
+
+class Library:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.root / "rail.db", timeout=10)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sets(id INTEGER PRIMARY KEY, name TEXT UNIQUE, names TEXT);
+            CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY, sid INTEGER, source TEXT,
+              asset TEXT, info TEXT, original TEXT, boxes TEXT, errors TEXT, state TEXT,
+              human INTEGER, pred TEXT DEFAULT '[]', run TEXT DEFAULT '{}', rev INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, sample INTEGER,
+              event TEXT, payload TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+        """
+        )
+
+    def create(self, name, names):
+        if (
+            not name.strip()
+            or not names
+            or any(not n.strip() for n in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError("名称不能为空，类别须唯一")
+        with self.db:
+            return self.db.execute(
+                "INSERT INTO sets(name,names) VALUES(?,?)", (name.strip(), dump(names))
+            ).lastrowid
+
+    def sets(self):
+        return {r[0]: (r[1], json.loads(r[2])) for r in self.db.execute("SELECT * FROM sets")}
+
+    def add(self, sid, items):
+        nc = len(self.sets()[sid][1])
+        count = 0
+        with self.db:
+            for source, raw, txt in items:
+                image = decode(raw)
+                f = features(raw, image)
+                ext = Path(source).suffix.lower()
+                if ext not in SUFFIX:
+                    raise ValueError("图片后缀不支持")
+                asset = f["sha"] + ext
+                if not (self.root / asset).exists():
+                    (self.root / asset).write_bytes(raw)
+                boxes, errors = parse(txt, nc)
+                self.db.execute(
+                    """INSERT INTO samples(sid,source,asset,info,original,boxes,errors,state,human)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (
+                        sid,
+                        source,
+                        asset,
+                        dump(f),
+                        txt,
+                        dump(boxes),
+                        dump(errors),
+                        STATES[0 if txt is None else 2],
+                        int(txt is not None),
+                    ),
+                )
+                count += 1
+        return count
+
+    def rows(self, sid):
+        result = []
+        for row in self.db.execute("SELECT * FROM samples WHERE sid=? ORDER BY id", (sid,)):
+            r = dict(row)
+            for key in ["info", "boxes", "errors", "pred", "run"]:
+                r[key] = json.loads(r[key])
+            result.append(r)
+        return result
+
+    def image(self, r):
+        return decode((self.root / r["asset"]).read_bytes())
+
+    def update(self, r, boxes, confirm=False, run=None):
+        nc = len(self.sets()[r["sid"]][1])
+        clean, errors = parse(yolo(boxes), nc)
+        if errors or not r["info"]["width"]:
+            raise ValueError("框不合法或图片损坏，请检查")
+        prediction = run is not None
+        if prediction:
+            pred = boxes
+            if r["human"]:
+                clean, state, issues = r["boxes"], r["state"], r["errors"]
+            else:
+                state, issues = STATES[1], []
+        else:
+            pred, run = r["pred"], r["run"]
+            state, issues = STATES[3 if confirm else 2], []
+        with self.db:
+            cur = self.db.execute(
+                """UPDATE samples SET boxes=?,errors=?,state=?,human=?,
+                pred=?,run=?,rev=rev+1 WHERE id=? AND rev=?""",
+                (
+                    dump(clean),
+                    dump(issues),
+                    state,
+                    r["human"] if prediction else 1,
+                    dump(pred),
+                    dump(run),
+                    r["id"],
+                    r["rev"],
+                ),
+            )
+            if not cur.rowcount:
+                raise ValueError("此图刚被修改，请刷新后重试")
+            payload = {"pred": pred, "run": run} if prediction else {"boxes": clean}
+            self.db.execute(
+                "INSERT INTO history(sample,event,payload) VALUES(?,?,?)",
+                (r["id"], "推理" if prediction else state, dump(payload)),
+            )
+
+    def history(self, r):
+        return [
+            dict(time=t, event=e, data=json.loads(p))
+            for t, e, p in self.db.execute(
+                "SELECT created,event,payload FROM history WHERE sample=? ORDER BY id DESC",
+                (r["id"],),
+            )
+        ]
+
+    def export(self, rows, names, hard=False):
+        buf = io.BytesIO()
+        manifest = []
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for r in rows:
+                if not hard and (r["state"] != STATES[3] or r["blocked"]):
+                    continue
+                key = f"rv_{r['id']:06}"
+                z.write(self.root / r["asset"], "images/" + key + Path(r["asset"]).suffix)
+                if r["state"] != STATES[0] and not r["errors"]:
+                    z.writestr("labels/" + key + ".txt", yolo(r["boxes"]))
+                manifest.append(
+                    dict(
+                        key=key,
+                        **{
+                            k: r[k]
+                            for k in [
+                                "source",
+                                "state",
+                                "original",
+                                "boxes",
+                                "pred",
+                                "run",
+                                "issues",
+                                "score",
+                                "reasons",
+                                "human",
+                            ]
+                        },
+                    )
+                )
+            z.writestr("review.json", dump(dict(names=names, review_only=hard, samples=manifest)))
+            z.writestr("classes.txt", "\n".join(names))
+            if not hard:
+                z.writestr(
+                    "data.yaml",
+                    yaml.safe_dump(dict(train="images", val=None, names=names), allow_unicode=True),
+                )
+            else:
+                z.writestr(
+                    "仅供复核.txt", "包含未确认样本，缺失或无效标签不生成 TXT。请勿直接训练。"
+                )
+        return buf.getvalue()

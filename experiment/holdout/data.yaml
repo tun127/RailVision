@@ -1,0 +1,7 @@
+names:
+- spalling
+- wheel burn
+- squat
+train: images/test
+val:
+- images/test

@@ -1,0 +1,1 @@
+{'train_sift': 336, 'train_phash': 16}

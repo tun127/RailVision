@@ -13,6 +13,7 @@ import streamlit.components.v1 as components
 
 from detector import BASE, RAIL, Detector
 from quality import DEFAULT, WEIGHTS, inspect, corners
+from review_flow import apply_action, neighbors
 from store import Library, STATES, files, class_names
 
 st.set_page_config(
@@ -137,7 +138,7 @@ def cards(items, n=4):
                 go_to(3, r["id"])
 
 
-def pick(items):
+def pick(items, skip_confirmed=False):
     if not items:
         st.info("当前没有符合条件的图片")
         st.stop()
@@ -156,13 +157,15 @@ def pick(items):
         index=idx,
         format_func=lambda i: title(ids[i]) + "　·　" + ids[i]["state"],
         key=f"pick{sid}_{S.page}_{idx}",
+        label_visibility="collapsed" if S.page == 3 else "visible",
     )
     S.focus = k
     pos = keys.index(k)
-    if b.button("上一张", disabled=pos == 0, width="stretch"):
-        go_to(S.page, keys[pos - 1])
-    if c.button("下一张", disabled=pos == len(keys) - 1, width="stretch"):
-        go_to(S.page, keys[pos + 1])
+    before, after = neighbors(items, pos, skip_confirmed)
+    if b.button("上一张", disabled=before is None, width="stretch"):
+        go_to(S.page, before)
+    if c.button("下一张", disabled=after is None, width="stretch"):
+        go_to(S.page, after)
     return ids[k]
 
 
@@ -414,63 +417,115 @@ def demo_reference(r):
     return parse(label.read_text(encoding="utf-8"), len(names))[0]
 
 
+@st.cache_data(max_entries=6, show_spinner=False)
+def canvas_image(path, sha):
+    # 普通 JPEG 直接传原始字节。带旋转标记的照片按检测器的原始像素方向解码。
+    import io
+    from PIL import Image
+    from store import decode
+
+    raw = Path(path).read_bytes()
+    if raw.startswith(b"\xff\xd8"):
+        try:
+            with Image.open(io.BytesIO(raw)) as photo:
+                if photo.mode == "RGB" and photo.getexif().get(274, 1) == 1:
+                    return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            pass
+    img = decode(raw)
+    if img is None:
+        raise ValueError("无法读取原图")
+    ok, encoded = cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    if not ok:
+        raise ValueError("画布预览生成失败")
+    return "data:image/png;base64," + base64.b64encode(encoded).decode()
+
+
+def review_event():
+    # 在页面重绘前处理事件。写入成功后只渲染目标图片，画布 iframe 保持不变。
+    event = st.session_state.get("review_editor")
+    context = st.session_state.get("review_context")
+    if not event or not context or event.get("token") == st.session_state.get("last_action"):
+        return
+    st.session_state.last_action = event["token"]
+    ack = dict(token=event["token"], ok=False)
+    db = None
+    try:
+        db = Library(context["root"])
+        target, msg = apply_action(db, context, event)
+        st.session_state.focus = target
+        ack.update(ok=True, note=msg)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, OverflowError) as exc:
+        ack["error"] = str(exc)
+    finally:
+        if db is not None:
+            db.db.close()
+        st.session_state.review_ack = ack
+
+
 def review():
     items = [row for row in rows if row["info"]["width"]]
-    r = pick(items)
-    pos = next(i for i, item in enumerate(items) if item["id"] == r["id"])
-    nxt = items[pos + 1] if pos + 1 < len(items) else None
-    inspect(rows, S.cfg, S.weights, only_id=r["id"])
-    left, right = st.columns([3.2, 1])
+    chosen = pick(items, S.get("review_skip", S.get("skip_done", False)))
+    pos = next(i for i, item in enumerate(items) if item["id"] == chosen["id"])
+    r = lib.sample(sid, chosen["id"])
+    # 质检只对当前图运行，前面的图片仅用来计算重复提示。
+    inspect(items[:pos] + [r], S.cfg, S.weights, only_id=r["id"])
+    left, right = st.columns([3.4, 1.1])
     with right.container(border=True):
-        st.subheader(f"复核进度　{pos + 1} / {len(items)}")
-        S.advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
-        if "saved_note" in S:
-            st.toast(S.pop("saved_note"), icon="✅")
+        count = sum(row["state"] == "已确认" for row in items)
+        st.markdown(f'**复核进度　{pos + 1} / {len(items)}**')
+        st.progress(count / len(items), text=f"已确认 {count} 张　·　还剩 {len(items)-count} 张")
+        advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
+        skip = st.toggle("跳过已确认图片", value=S.get("skip_done", False), key="review_skip")
+        S.advance, S.skip_done = advance, skip
+        prev, nxt = neighbors(items, pos, skip)
         if not nxt:
-            st.caption("已到最后一张，保存后停留在本图。")
-        st.caption(f'{r["state"]}　·　版本 {r["rev"]}　·　原始预测 {len(r["pred"])} 个')
+            st.caption("后面没有待确认图片，保存后留在本图。" if skip else "已到最后一张，保存后留在本图。")
+        pending = next((row for row in items if row["state"] != "已确认"), None)
+        if pending and pending["id"] != r["id"] and st.button("定位首张未确认", width="stretch"):
+            go_to(3, pending["id"])
+        st.caption(f'{r["state"]} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
         if r["errors"] and r["original"] is not None:
-            st.warning("原文件有非法行，画布只显示合法框。请对照下方原文补全后保存。")
+            st.warning("源文件有非法行，请对照原文补齐有效框再保存。")
             st.code(r["original"])
-        for tag, detail in r["issues"][:8]:
+        for tag, detail in r["issues"][:6]:
             st.caption(f"• {tag}　{detail}")
         if not r["issues"]:
-            st.success("当前规则未发现异常")
-        if names == RAIL and r["run"]:
-            st.caption("蓝绿实框是要交付的标注。勾选“叠加预测”可对比橙色模型框。")
+            st.success("当前记录未发现异常")
+        with st.expander("操作与快捷键"):
+            st.markdown(
+                "**W** 画框　**V** 选择　**Delete** 删除  \n"
+                "**滚轮** 缩放　**空格拖动** 平移  \n"
+                "**F** 放大选中框　**0** 全图  \n"
+                "按住 **H** 查看无遮挡的原图  \n"
+                "**Q / E** 切换框　**1–9** 选择类别  \n"
+                "**方向键** 移动 1 像素，按住 Shift 移动 10 像素  \n"
+                "**Ctrl+Z / Y** 撤销与重做  \n"
+                "**A / D** 前后切图　**Enter** 确认  \n"
+                "**Ctrl+S** 保存待复核  \n"
+                "点击画布后可用快捷键。草稿只在当前标签页暂存，请及时保存。"
+            )
         if st.button("返回智能检测", width="stretch"):
             go_to(2, r["id"])
         with st.expander("原始标签与版本历史"):
             st.text(r["source"])
             st.code(r["original"] if r["original"] is not None else "无源标签")
-            st.json(lib.history(r), expanded=False)
+            if st.checkbox("读取完整历史", key=f'history_{r["id"]}'):
+                st.json(lib.history(r), expanded=False)
     with left:
-        encoded = base64.b64encode(cv2.imencode(".png", lib.image(r))[1]).decode()
-        event = editor(
-            img="data:image/png;base64," + encoded,
-            names=names,
-            boxes=r["boxes"],
-            pred=r["pred"],
-            id=r["id"],
-            rev=r["rev"],
-            ran=bool(r["run"]),
-            advance=bool(S.advance and nxt),
-            reference=demo_reference(r),
-            key=f'canvas{r["id"]}_{r["rev"]}',
+        S.review_context = dict(
+            sid=sid, id=r["id"], rev=r["rev"], root=str(lib.root.resolve()),
+            prev=prev, next=nxt, advance=advance,
+        )
+        editor(
+            img=canvas_image(str(lib.root.resolve() / r["asset"]), r["info"]["sha"]),
+            names=names, boxes=r["boxes"], pred=r["pred"], id=r["id"], rev=r["rev"],
+            sid=sid, sha=r["info"]["sha"], ack=S.get("review_ack"),
+            hasPrev=prev is not None, hasNext=nxt is not None,
+            ran=bool(r["run"]), advance=bool(advance and nxt is not None),
+            reference=demo_reference(r), key="review_editor", on_change=review_event,
             default=None,
         )
-        if event and event["id"] == r["id"] and event["rev"] == r["rev"]:
-            # 写入异常或版本冲突时绝不切图。用已提交图的 ID 校验事件，防止重复提交。
-            lib.update(r, event["boxes"], confirm=event["confirm"])
-            action = "标注已确认" if event["confirm"] else "已保存待复核"
-            note = f"{title(r)} · {action}"
-            if S.advance and nxt:
-                S.focus = nxt["id"]
-                note += "，已切到下一张"
-            elif not nxt:
-                note += "，这是最后一张"
-            S.saved_note = note
-            st.rerun()
 
 
 def check(hard=False):
@@ -666,13 +721,23 @@ with st.sidebar:
             go_to(i)
     st.divider()
     st.caption("●　本地工作区　 /　 SQLite")
-    st.caption(f"共 {len(names)} 类　·　RailVision 1.2")
+    st.caption(f"共 {len(names)} 类　·　RailVision 1.3")
 try:
-    rows = lib.rows(sid)
+    rows = lib.review_index(sid) if S.page == 3 else lib.rows(sid)
     if S.page in (0, 1, 4, 5):
         inspect(rows, S.cfg, S.weights)
-    st.markdown(f'<div class="rv-k">RAILVISION　 /　 0{S.page+1}</div>', unsafe_allow_html=True)
-    st.title(pages[S.page])
+    if S.page == 3:
+        st.markdown(
+            '<style>.block-container{padding:2.45rem 2.5rem 0.6rem}'
+            '.rv-review{padding-bottom:6px}'
+            '[data-testid="stMain"] [data-testid="stVerticalBlock"]{gap:0.54rem}'
+            '.rv-review{display:flex;align-items:center;gap:15px;font-size:21px;font-weight:650}'
+            '</style><div class="rv-review">标注审核 <span class="rv-k">REVIEW　/　04</span></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(f'<div class="rv-k">RAILVISION　 /　 0{S.page+1}</div>', unsafe_allow_html=True)
+        st.title(pages[S.page])
     if "msg" in S:
         st.success(S.pop("msg"))
     [summary, manage, detect, review, check, lambda: check(True), evaluation, settings][S.page]()

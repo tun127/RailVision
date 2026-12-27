@@ -209,6 +209,8 @@ class Library:
             payload = {"pred": pred, "run": run} if prediction else {"boxes": clean}
             payload.update(rev=r["rev"]+1, added=added, state=state, before=r["boxes"])
             event = ("推理失败" if run.get("failed") else "推理") if prediction else state
+            if prediction and run.get("replay"):
+                event = "历史预测回放"
             self.db.execute(
                 "INSERT INTO history(sample,event,payload) VALUES(?,?,?)",
                 (r["id"], event, dump(payload)),

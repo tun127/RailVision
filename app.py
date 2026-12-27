@@ -191,6 +191,17 @@ def summary():
     ]
     for col, (label, v) in zip(st.columns(4), values):
         col.metric(label, v)
+    if demo_mode:
+        fresh = sum(not r["rev"] and not r["run"] and r["state"] != "已确认" for r in rows)
+        action, note = st.columns([1, 3], vertical_alignment="center")
+        if action.button(f"回放验证记录 · {fresh} 张" if fresh else "没有待回放样例",
+                         disabled=not fresh, width="stretch"):
+            from replay import replay_plan
+            plan = replay_plan(rows, lib.root)
+            for row, pred, meta in plan:
+                lib.update(row, pred, run=meta)
+            flash(f"已回放 {len(plan)} 张历史预测。可前往融合溯源或零预测复核。")
+        note.caption("从本地读取四视图预测，融合阈值 0.30。保留已操作的图片和导入标签，回放不运行模型。")
     left, right = st.columns([1.5, 1])
     with left.container(border=True):
         st.subheader("类别分布 · 工作标注")
@@ -387,6 +398,9 @@ def detect():
         run = r["run"]
         if run.get("failed"):
             st.error("本次推理失败 · " + run["error"] + "，请核查模型后重试")
+        elif run.get("replay"):
+            st.info(f'历史预测回放 · 双模型 416 px　融合阈值 0.30　共 {len(r["pred"])} 个候选。'
+                    '本次未运行模型，点击右侧运行推理可实测。')
         elif run:
             for col, (k, v) in zip(
                 st.columns(3),
@@ -529,7 +543,8 @@ def review():
         st.caption(f'{r["state"]} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
         if mandatory(r):
             st.warning("零预测 · 请补框或确认无目标")
-        st.caption(f"{phase(r)} · {review_label(r)}")
+        origin = "历史预测回放 · " if r["run"].get("replay") else ""
+        st.caption(f"{origin}{phase(r)} · {review_label(r)}")
         if r["errors"] and r["original"] is not None:
             st.warning("源文件有非法行，请对照原文补齐有效框再保存。")
             st.code(r["original"])
@@ -553,7 +568,7 @@ def review():
         if st.button("返回智能检测", width="stretch"):
             go_to(2, r["id"])
         with st.expander("原始标签与版本历史"):
-            st.text(r["source"])
+            st.text(Path(r["source"]).name if demo_mode else r["source"])
             st.code(r["original"] if r["original"] is not None else "无源标签")
             if st.checkbox("读取完整历史", key=f'history_{r["id"]}'):
                 st.json(lib.history(r), expanded=False)
@@ -774,7 +789,7 @@ def zero_page():
         st.info("当前筛选没有记录")
         return
     a,b = st.columns([2,1])
-    a.dataframe(pd.DataFrame([dict(图片=title(r),推理=phase(r),审核=review_label(r),
+    a.dataframe(pd.DataFrame([dict(图片=title(r),推理=("回放 · " if r["run"].get("replay") else "")+phase(r),审核=review_label(r),
             状态=r["state"],工作框=len(r["boxes"]),补标=r["added"]) for r in shown]),
             height=420,hide_index=True,width="stretch")
     with b:

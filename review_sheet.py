@@ -35,7 +35,7 @@ def graphic(img, boxes, names, color):
 
 
 def printable(row, names, image):
-    if row["state"] != "已确认" or not row["run"]:
+    if row["state"] != "已确认" or not row["run"] or row["run"].get("failed"):
         raise ValueError("请先运行推理并确认工作标注")
     pred, boxes = row["pred"], row["boxes"]
     run = row["run"]
@@ -83,7 +83,7 @@ footer{{border-top:1px solid #91a7b6;border-bottom:none;margin-top:6mm;font-size
 <header><b>RailVision　/　钢轨视觉数据质检</b><span>审核记录　#{row['id']:06}　·　版本 {row['rev']}</span></header>
 <h1>目标检测与人工复核单</h1>
 <p>{escape(Path(row['source']).name[:56])}　·　{image.shape[1]} × {image.shape[0]} px　·　已确认</p>
-<p>{escape(run['model'])}　 /　输入 {run['size']} px　 /　分数阈值 {run['conf']:.2f}　 /　NMS IoU {run['iou']:.2f}</p>
+<p>{'历史预测回放　 /　' if run.get('replay') else ''}{escape(run['model'])}　 /　输入 {run['size']} px　 /　分数阈值 {run['conf']:.2f}　 /　NMS IoU {run['iou']:.2f}</p>
 <div class="grid"><div><b>模型候选　{len(pred)} 个</b>{graphic(image,pred,names,'#ac4713')}</div>
 <div><strong>人工确认　{len(boxes)} 个</strong>{graphic(image,boxes,names,'#007771')}</div></div>
 <h3>逐框核对</h3><table><tr><th>预测类别与分数</th><th>确认类别</th><th>IoU</th><th>对照结果</th></tr>{details}</table>

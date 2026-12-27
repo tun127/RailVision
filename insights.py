@@ -25,6 +25,8 @@ def fusion_panel(rows,lib,names,draw,show,S,go_to):
         format_func=lambda k: f"#{k} · {Path(available[k]['source']).name}")
     r=available[key]
     meta=r["run"]
+    if meta.get("replay"):
+        st.caption("历史预测回放 · 从验证记录重建投票，本次未运行模型。")
     trace=meta.get("trace")
     if trace is None:  # 1.3 保存了原始视图，按同一聚类规则还原
         trace=[x for x in explain(meta["views"],len(names)) if x["box"][5]>=meta["conf"]]
@@ -99,7 +101,7 @@ def table(rows):
         if col in t:
             t[col]=t[col].map(lambda x:f"{x:.2%}" if pd.notna(x) else "—")
     st.dataframe(t.rename(columns={"group":"分组","threshold":"阈值","candidates":"候选",
-        "zero":"空图数","zero_ratio":"无框率","mean":"平均 ms","p95":"P95 ms"}),
+        "zero":"零预测图","zero_ratio":"无框率","mean":"平均 ms","p95":"P95 ms"}),
         hide_index=True,width="stretch")
 
 

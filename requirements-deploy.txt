@@ -1,0 +1,5 @@
+onnx==1.17.0
+onnxruntime-gpu==1.21.1
+flatbuffers==24.12.23
+coloredlogs==15.0.1
+humanfriendly==10.0

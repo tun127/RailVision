@@ -1,0 +1,36 @@
+{
+  "config": {
+    "epochs": 6,
+    "patience": 6,
+    "imgsz": 416,
+    "batch": 8,
+    "workers": 0,
+    "seed": 2027,
+    "device": 0,
+    "optimizer": "AdamW",
+    "lr0": 0.00015,
+    "warmup_epochs": 1.0,
+    "cos_lr": true,
+    "weight_decay": 0.0005,
+    "mosaic": 0.3,
+    "close_mosaic": 6,
+    "scale": 0.25,
+    "translate": 0.08,
+    "amp": true,
+    "cache": "ram",
+    "plots": false,
+    "verbose": false
+  },
+  "free_gib": 6.939453125,
+  "initial": "9a1f5c304e3955070c0ded9e4017f67e95f37ab8905221138db2856f4af69483",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "best": "745eae7316ab0b439fa2d73dc9625d400b08bbe5f014b35b772c072def1c1901",
+  "416": {
+    "map50": 0.4265795941593571,
+    "map": 0.20233642032336402
+  },
+  "512": {
+    "map50": 0.3727060660770792,
+    "map": 0.17028113777457246
+  }
+}

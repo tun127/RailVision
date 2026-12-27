@@ -823,7 +823,7 @@ def open_workspace(demo):
 
 if "workspace_started" not in S:
     S.workspace_started = True
-    if st.query_params.get("demo")=="1":
+    if os.environ.get("RV_START_DEMO") == "1" or st.query_params.get("demo") == "1":
         open_workspace(True)
 demo_mode = bool(S.get("demo_root"))
 lib = Library(Path(S.get("demo_root") or os.environ.get("RV_HOME", "runtime/library")))

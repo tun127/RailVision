@@ -37,7 +37,7 @@ def verify(page, url, output, root):
         assert footer["y"] + footer["height"] <= page.viewport_size["height"]
         assert canvas["height"] >= 220 and canvas["width"] >= 500
 
-    page.goto(url + "/?demo=1")
+    page.goto(url)
     page.get_by_text("样本预览").first.wait_for()
     button("回放验证记录")
     page.get_by_text("已回放 20 张").wait_for()
@@ -141,7 +141,8 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "RV_HOME": str(root/"library"), "RV_DEMO_ROOT": str(root/"demos")}
+        env = {**os.environ, "RV_START_DEMO": "1", "RV_HOME": str(root/"library"),
+               "RV_DEMO_ROOT": str(root/"demos")}
         proc = subprocess.Popen([args.python, "-m", "streamlit", "run", "app.py",
             "--server.address", "127.0.0.1", "--server.port", str(port), "--server.headless", "true"],
             cwd=base, env=env)

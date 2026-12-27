@@ -394,7 +394,7 @@ document.addEventListener("keyup",e=>{
 });
 
 function loadImage(a) {
-  const key="rv-draft-v1:"+[a.sid,a.id,a.rev,a.sha,JSON.stringify(a.names)].join(":");
+  const key="rv-draft-v1:"+[a.scope,a.sid,a.id,a.rev,a.sha,JSON.stringify(a.names)].join(":");
   const ack=a.ack;
   const fresh=ack && ack.token!==lastAck && pending?.token===ack.token;
   const resumeFocus=!!pending;

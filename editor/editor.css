@@ -30,6 +30,10 @@ canvas {touch-action:none;cursor:crosshair;display:block;outline:none}
   text-align:center;background:#0c2136ee;border:1px solid #2e5974;border-radius:6px;color:#86f2da;
   max-width:95%;pointer-events:none}
 #notice.warn,.ai {color:#ffd070}
+#weak {max-width:178px}
+#adopt {color:#ffe2a0;border-color:#806939;background:#302a20}
+#adopt:enabled:hover {border-color:#ffe2a0}
+#suggestions {gap:6px;flex-wrap:wrap}
 #refLabel {color:#dfb4ff}
 footer {padding:0 0 2px}
 footer button,footer select {height:36px}

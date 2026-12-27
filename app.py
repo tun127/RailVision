@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 from detector import BASE, RAIL, Detector
 from quality import DEFAULT, WEIGHTS, inspect, corners
 from review_flow import apply_action, neighbors
+from clues import suggestions
 from store import Library, STATES, files, class_names
 
 st.set_page_config(
@@ -524,6 +525,7 @@ def review():
     chosen = pick(items, S.get("review_skip", S.get("skip_done", False)))
     pos = next(i for i, item in enumerate(items) if item["id"] == chosen["id"])
     r = lib.sample(sid, chosen["id"])
+    hints = suggestions(r, len(names))
     # 质检只对当前图运行，前面的图片仅用来计算重复提示。
     inspect([x for x in rows if x["id"] < r["id"]] + [r], S.cfg, S.weights, only_id=r["id"])
     left, right = st.columns([3.4, 1.1])
@@ -542,7 +544,10 @@ def review():
             go_to(3, pending["id"])
         st.caption(f'{r["state"]} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
         if mandatory(r):
-            st.warning("零预测 · 请补框或确认无目标")
+            st.warning("零预测 · 请检查全图后补框或确认无目标")
+            if hints:
+                st.caption(f'可查看 {len(hints)} 个低分提示，分数范围为 0.20 ≤ 分数 < '
+                           f'{r["run"]["conf"]:.2f}。加入草稿后仍需人工确认。')
         origin = "历史预测回放 · " if r["run"].get("replay") else ""
         st.caption(f"{origin}{phase(r)} · {review_label(r)}")
         if r["errors"] and r["original"] is not None:
@@ -581,6 +586,7 @@ def review():
             img=canvas_image(str(lib.root.resolve() / r["asset"]), r["info"]["sha"]),
             names=names, boxes=r["boxes"], pred=r["pred"], id=r["id"], rev=r["rev"],
             sid=sid, sha=r["info"]["sha"], ack=S.get("review_ack"),
+            hints=hints, inQueue=bool(queue and queue["sid"] == sid),
             hasPrev=prev is not None, hasNext=nxt is not None,
             scope=Path(S.get("demo_root","local")).name, ran=phase(r).startswith("成功"), advance=bool(advance and nxt is not None),
             reference=demo_reference(r), key="review_editor", on_change=review_event,
@@ -776,7 +782,7 @@ def start_queue(records,label):
 def zero_page():
     info = totals(rows)
     queue = [r for r in rows if mandatory(r)]
-    st.caption("无候选比例按成功推理计算。人工确认的负样本不会被重复推理重新入队。补标统计按零预测后的净新增框计。")
+    st.caption("无候选比例按成功推理计算。确认过的负样本不会因再次推理而重新入队。补标统计按零预测后的净新增框计。")
     rate = "—" if info["ratio"] is None else f'{info["ratio"]:.1%}'
     for col,(k,v) in zip(st.columns(5),[("零预测比例",rate),("待强制复核",len(queue)),
             ("确认负样本",info["negatives"]),("确认补标框",info["added"]),("推理失败",info["failed"])]):
@@ -795,13 +801,16 @@ def zero_page():
     with b:
         r=st.selectbox("选择图片",shown,format_func=title)
         show(lib.image(r))
+        if mandatory(r):
+            count = len(suggestions(r, len(names)))
+            st.caption(f"复核时可选看 {count} 个低分提示" if count else "没有额外提示，请核查全图")
         if r["info"]["width"] and st.button("进入标注审核"):
             go_to(3,r["id"])
 
 
 def open_workspace(demo):
     if demo:
-        S.demo_root = str(BASE / "runtime/demos" / uuid.uuid4().hex)
+        S.demo_root = str(Path(os.getenv("RV_DEMO_ROOT", BASE / "runtime/demos")) / uuid.uuid4().hex)
     else:
         S.pop("demo_root", None)
     for key in ("queue","dataset","newset","review_context","review_ack","msg","review_editor","last_action"):

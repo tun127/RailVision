@@ -8,7 +8,7 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 let data, image, boxes=[], selected=-1, mode="move", drag=null, space=false;
 let undoStack=[], redoStack=[], pending=null, draftKey="", saved="", lastAck="";
 let width=0, height=0, zoom=1, center=[.5,.5], view, frame=0, timer, resizeFrame;
-let peek=false;
+let peek=false, origins=[];
 const labelAreas=[];
 const focusCanvas = () => canvas.focus({preventScroll:true});
 function notice(text, warn=false) {
@@ -27,7 +27,7 @@ function layout() {
   const overhead=document.querySelector("header").offsetHeight+$("status").offsetHeight+
                  document.querySelector("footer").offsetHeight;
   width=$("stage").clientWidth;
-  height=clamp(Math.floor(available-overhead-166),245,850);
+  height=clamp(Math.floor(available-overhead-(data.inQueue?223:166)),220,850);
   if(!width) return;
   const dpr=Math.min(2,window.devicePixelRatio||1);
   canvas.style.width=width+"px";
@@ -88,7 +88,7 @@ function outline(b,i,layer) {
   const [x,y,r,s]=rect(b);
   if (r<0 || s<0 || x>width || y>height) return;
   const active=layer==="work" && selected===i;
-  const color=layer==="ai"?"#ffd070":layer==="ref"?"#e6b2ff":active?"#55ffe1":"#65bdff";
+  const color=layer==="ai"||layer==="weak"?"#ffd070":layer==="ref"?"#e6b2ff":active?"#55ffe1":"#65bdff";
   ctx.lineWidth=2;
   ctx.fillStyle=ctx.strokeStyle=color;
   ctx.setLineDash(layer==="work"?[]:[6,4]);
@@ -100,13 +100,14 @@ function outline(b,i,layer) {
     for (const [a,d] of corners(b)) ctx.fillRect(a-n/2,d-n/2,n,n);
   }
   const title=data.names[b[0]];
-  const label=layer==="ai"?"AI "+title+" "+b[5].toFixed(2):layer==="ref"?"参考 "+title:"#"+(i+1)+" "+title;
+  const label=layer==="weak"?"提示 "+title+" "+b[5].toFixed(3):
+    layer==="ai"?"AI "+title+" "+b[5].toFixed(2):layer==="ref"?"参考 "+title:"#"+(i+1)+" "+title;
   ctx.font="bold 12px sans-serif";
   const w=ctx.measureText(label).width+10;
   // 工作框、预测和参考同时出现时，优先为标签选择不遮住其它文字的位置。
   const above=[x,y-23],below=[x,s+4],right=[r+7,y],leftSide=[x-w-7,y];
   const places=layer==="ref"?[right,leftSide,below,above]:
-    layer==="ai"?[below,leftSide,right,above]:[above,below,right,leftSide];
+    layer==="ai"||layer==="weak"?[below,leftSide,right,above]:[above,below,right,leftSide];
   const free=([u,v])=>u>=0 && u+w<=width && v>=0 && v+19<=height &&
     !labelAreas.some(([l,t,r,s])=>u<r && u+w>l && v<s && v+19>t);
   const [u,v]=places.find(free) || places[0];
@@ -127,6 +128,9 @@ function paint() {
   if (peek) return;
   labelAreas.length=0;
   if ($("ghost").checked) data.pred.forEach((b,i)=>outline(b,i,"ai"));
+  const weak=+$("weak").value;
+  if ($("preview").checked && data.hints[weak] && !origins.includes(weak))
+    outline(data.hints[weak],weak,"weak");
   boxes.forEach((b,i)=>{ if (selected!==i) outline(b,i,"work"); });
   if (boxes[selected]) outline(boxes[selected],selected,"work");
   if ($("reference").checked) data.reference.forEach((b,i)=>outline(b,i,"ref"));
@@ -136,15 +140,25 @@ function paint() {
 }
 
 // 只在一次完整编辑结束时写草稿和撤销栈。浏览器不缓存图像或完整预测记录。
-function snapshot() {return {boxes:structuredClone(boxes),selected};}
+function snapshot() {return {boxes:structuredClone(boxes),selected,origins:origins.slice()};}
 function storeDraft() {
   const json=JSON.stringify(boxes);
   const dirty=json!==saved;
   $("draft").textContent=dirty?"草稿已暂存":"";
   try {
-    if (dirty) sessionStorage.setItem(draftKey,json);
+    if (dirty) sessionStorage.setItem(draftKey,JSON.stringify({boxes,origins}));
     else sessionStorage.removeItem(draftKey);
   } catch { if (dirty) $("draft").textContent="未暂存，请及时保存"; }
+}
+// 仅当工作框来自相同提示，或与提示几乎重合时，阻止再次加入。
+function alreadyAdded(index) {
+  const b=data.hints[index];
+  if (!b || origins.includes(index)) return true;
+  return boxes.some(a=>{
+    const w=Math.min(a[1]+a[3]/2,b[1]+b[3]/2)-Math.max(a[1]-a[3]/2,b[1]-b[3]/2);
+    const h=Math.min(a[2]+a[4]/2,b[2]+b[4]/2)-Math.max(a[2]-a[4]/2,b[2]-b[4]/2);
+    return w>0 && h>0 && w*h/(a[3]*a[4]+b[3]*b[4]-w*h)>.92;
+  });
 }
 function sync() {
   const busy=!!pending || !image;
@@ -161,7 +175,13 @@ function sync() {
   for(const id of ["add","move"]) $(id).classList.toggle("on",mode===id);
   for(const id of ["save","confirm","add","move","cls","target","emptyOK"]) $(id).disabled=busy;
   $("target").disabled=busy || empty;
-  $("restore").disabled=busy || !data.ran;
+  $("restore").disabled=busy || !data.ran || !data.pred.length;
+  const preview=$("preview").checked;
+  $("preview").disabled=$("weak").disabled=busy;
+  $("weak").hidden=$("adopt").hidden=!preview;
+  const used=preview && alreadyAdded(+$("weak").value);
+  $("adopt").disabled=busy || used;
+  $("adopt").textContent=used?"已有对应框":"加入草稿";
   $("locate").disabled=$("del").disabled=busy || selected<0;
   $("undo").disabled=busy || !undoStack.length;
   $("redo").disabled=busy || !redoStack.length;
@@ -170,6 +190,7 @@ function sync() {
   $("save").textContent=data.advance?"待复核并下一张":"保存待复核";
   $("confirm").textContent=data.advance?"确认并下一张 →":"确认标注 ✓";
   $("hint").textContent=pending?"处理中，请稍候…":mode==="add"?"拖动绘制 · Esc 取消":
+    preview && !used?"黄色虚线仅作提示 · 请核对全图":
     $("reference").checked?"紫色参考框仅供比对":"滚轮缩放 · 空格拖动 · Enter 确认";
   canvas.style.cursor=space?"grab":mode==="add"?"crosshair":"default";
   requestPaint();
@@ -186,8 +207,9 @@ function changed(before) {
 }
 function restoreStep(from,to) {
   if (!from.length) return;
+  notice("");
   to.push(snapshot());
-  ({boxes,selected}=from.pop());
+  ({boxes,selected,origins}=from.pop());
   mode="move";
   storeDraft();
   sync();
@@ -245,6 +267,7 @@ canvas.onpointerdown=e=>{
     const anchor=original(x,y);
     drag={...state,anchor,before:snapshot()};
     boxes.push([+$("cls").value,...anchor,0,0]);
+    origins.push(null);
     selected=boxes.length-1;
   } else {
     const {index,corner}=hit(x,y);
@@ -288,7 +311,7 @@ function finish(cancel=false) {
   if(!action || action.pan) {if(image) sync(); return;}
   const b=boxes[selected];
   if(cancel || !b || b[3]*image.width<.999 || b[4]*image.height<.999) {
-    ({boxes,selected}=action.before);
+    ({boxes,selected,origins}=action.before);
     if(!cancel) notice("请至少画出 1 × 1 个原图像素",true);
   }
   mode="move";
@@ -319,7 +342,8 @@ function submit(action) {
   pending={token,key:draftKey,write:action==="confirm" || action==="save"};
   sync();
   send("setComponentValue",{dataType:"json",value:{
-    action,id:data.id,rev:data.rev,token,boxes,negative:$("emptyOK").checked
+    action,id:data.id,rev:data.rev,token,boxes,negative:$("emptyOK").checked,
+    origins:origins.some(k=>k!==null)?origins:null
   }});
 }
 const tools={
@@ -329,6 +353,7 @@ const tools={
     if (selected<0) return;
     const before=snapshot();
     boxes.splice(selected,1);
+    origins.splice(selected,1);
     selected=-1;
     changed(before);
   },
@@ -336,9 +361,21 @@ const tools={
   restore:()=>{
     const before=snapshot();
     boxes=data.pred.map(b=>b.slice(0,5));
+    origins=boxes.map(()=>null);
     selected=boxes.length?0:-1;
     mode="move";
     changed(before);
+  },
+  adopt:()=>{
+    const k=+$("weak").value;
+    if(!$("preview").checked || alreadyAdded(k)) return;
+    const before=snapshot();
+    boxes.push(data.hints[k].slice(0,5));
+    origins.push(k);
+    selected=boxes.length-1;
+    mode="move";
+    changed(before);
+    notice("已加入草稿，可调整位置和类别。确认前请检查全图。");
   },
   in:()=>adjustZoom(1.25), out:()=>adjustZoom(.8),
   fit:()=>{zoom=1;center=[.5,.5];position();}, locate,
@@ -351,6 +388,7 @@ for(const [id,fn] of Object.entries(tools)) $(id).onclick=()=>{
 $("cls").onchange=()=>{setClass(+$("cls").value);focusCanvas();};
 $("target").onchange=()=>{choose(+$("target").value);focusCanvas();};
 $("ghost").onchange=$("reference").onchange=()=>{sync();focusCanvas();};
+$("preview").onchange=$("weak").onchange=()=>{sync();scheduleLayout();focusCanvas();};
 $("emptyOK").onchange=focusCanvas;
 const arrows={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
 document.addEventListener("keydown",e=>{
@@ -409,6 +447,7 @@ function loadImage(a) {
     if(ack.error || ack.note) notice(ack.error||ack.note,!ack.ok);
   }
   data=a;
+  data.hints ??= [];
   if(key===draftKey && image) {
     if(!drag) sync();
     scheduleLayout();
@@ -422,6 +461,11 @@ function loadImage(a) {
   delete document.body.dataset.ready;
   if(!fresh) notice("");
   $("emptyOK").checked=$("reference").checked=false;
+  $("preview").checked=false;
+  $("weak").replaceChildren(...data.hints.map((b,i)=>
+    new Option("#"+(i+1)+" "+a.names[b[0]]+" · "+b[5].toFixed(3),i)));
+  $("suggestions").hidden=!data.hints.length;
+  $("ghostLabel").hidden=$("restore").hidden=!a.pred.length;
   $("refLabel").hidden=!a.reference?.length;
   $("ghost").disabled=!a.ran;
   if(!a.ran) $("ghost").checked=false;
@@ -431,15 +475,21 @@ function loadImage(a) {
   image=null;
   saved=JSON.stringify(a.boxes);
   boxes=structuredClone(a.boxes);
+  origins=boxes.map(()=>null);
   try {
-    const restored=JSON.parse(sessionStorage.getItem(key));
+    const raw=JSON.parse(sessionStorage.getItem(key));
+    const restored=Array.isArray(raw)?raw:raw?.boxes;
     if(Array.isArray(restored) && restored.every(b=>Array.isArray(b) && b.length===5 &&
         b.every(Number.isFinite) && Number.isInteger(b[0]) && a.names[b[0]]!==undefined)) {
       boxes=restored;
+      origins=Array.isArray(raw.origins) && raw.origins.length===boxes.length &&
+        raw.origins.every(k=>k===null || (Number.isInteger(k) && data.hints[k]))?
+        raw.origins:boxes.map(()=>null);
       notice("已恢复本标签页的未提交草稿");
     }
   } catch { /* 禁止浏览器存储时仍可正常手动保存。 */ }
-  undoStack=JSON.stringify(boxes)===saved?[]:[{boxes:structuredClone(a.boxes),selected:-1}];
+  undoStack=JSON.stringify(boxes)===saved?[]:[{boxes:structuredClone(a.boxes),selected:-1,
+    origins:a.boxes.map(()=>null)}];
   redoStack=[];
   selected=boxes.length?0:-1;
   mode="move";

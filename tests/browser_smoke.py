@@ -104,7 +104,9 @@ def verify(page, url, output, root):
         button("导出已确认 YOLO")
     downloaded.value.save_as(output/"reviewed.zip")
     with zipfile.ZipFile(output/"reviewed.zip") as z:
-        sample, = json.loads(z.read("review.json"))["samples"]
+        review = json.loads(z.read("review.json"))
+        assert review["demo_only"] and "演示验证图请勿回训.txt" in z.namelist()
+        sample, = review["samples"]
         assert sample["pred"] == [] and sample["run"]["replay"] and sample["added"] == 1
         assert len(z.read("labels/rv_000001.txt").split()) == 5
     db, = (root/"demos").glob("*/rail.db")

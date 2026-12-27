@@ -231,7 +231,7 @@ class Library:
             )
         ]
 
-    def export(self, rows, names, hard=False):
+    def export(self, rows, names, hard=False, *, demo=False):
         buf = io.BytesIO()
         manifest = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -245,11 +245,12 @@ class Library:
                 manifest.append(
                     dict(
                         key=key,
+                        sha256=r["info"]["sha"],
+                        source=Path(r["source"]).name if demo else r["source"],
                         inference=phase(r), review=review_label(r), added=r.get("added",0),
                         **{
                             k: r[k]
                             for k in [
-                                "source",
                                 "state",
                                 "original",
                                 "boxes",
@@ -263,12 +264,17 @@ class Library:
                         },
                     )
                 )
-            z.writestr("review.json", dump(dict(names=names, review_only=hard, samples=manifest)))
+            z.writestr("review.json", dump(dict(names=names, review_only=hard,
+                                               demo_only=demo, samples=manifest)))
+            if demo:
+                z.writestr("演示验证图请勿回训.txt",
+                           "图片来自固定验证集，仅供演示标注流程。不要加入训练集或用修订标签替换评估基准。")
             z.writestr("classes.txt", "\n".join(names))
             if not hard:
                 z.writestr(
                     "data.yaml",
-                    yaml.safe_dump(dict(train="images", val=None, names=names), allow_unicode=True),
+                    yaml.safe_dump(dict(train=None if demo else "images",
+                                        val="images" if demo else None, names=names), allow_unicode=True),
                 )
             else:
                 z.writestr(

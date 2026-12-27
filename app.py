@@ -292,12 +292,14 @@ def manage():
     if ready:
         right.download_button(
             f"导出已确认 YOLO · {len(ready)} 张",
-            lib.export(ready, names),
-            "rail_train.zip",
+            lib.export(ready, names, demo=demo_mode),
+            "rail_demo_val.zip" if demo_mode else "rail_train.zip",
             type="primary",
         )
     else:
         right.caption("确认标注并消除阻断问题后可导出")
+    if demo_mode and ready:
+        st.caption("演示图片来自固定验证集。导出包保留 YOLO 标签并标为验证用途，请勿用于训练。")
     printable_rows = [r for r in ready if phase(r).startswith("成功")]
     if printable_rows:
         with st.expander("导出 A4 复核单 · 模型候选与人工确认对照"):
@@ -659,7 +661,7 @@ def check(hard=False):
                 start_queue(records,"困难样本")
             st.download_button(
                 "导出困难样本及标签 ZIP",
-                lib.export(records, names, True),
+                lib.export(records, names, True, demo=demo_mode),
                 "review_only.zip",
                 type="primary",
             )

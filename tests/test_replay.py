@@ -1,10 +1,15 @@
 """使用真实归档回放。用临时库验证来源、图片身份和已有工作的保护。"""
+import io
+import json
 import tempfile
 import unittest
+import zipfile
+import yaml
 from pathlib import Path
 from unittest.mock import patch
 
 from detector import RAIL
+from quality import inspect
 from replay import replay_plan
 from store import Library, files
 from triage import totals
@@ -52,3 +57,20 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "内容不一致"):
             self.plan()
         self.assertFalse(any(x["rev"] for x in self.db.rows(self.sid)))
+
+    def test_validation_export_separates_training_and_hard_cases(self):
+        self.db.update(self.db.rows(self.sid)[0], [[2,.3,.5,.2,.1]], confirm=True)
+        rows = inspect([self.db.sample(self.sid, 1)])
+        for demo in (True, False):
+            for hard in (True, False):
+                data = self.db.export(rows, RAIL, hard, demo=demo)
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    review = json.loads(z.read("review.json"))
+                    self.assertEqual((review["demo_only"], review["review_only"]), (demo, hard))
+                    self.assertEqual(review["samples"][0]["sha256"], rows[0]["info"]["sha"])
+                    self.assertEqual("演示验证图请勿回训.txt" in z.namelist(), demo)
+                    self.assertEqual("data.yaml" not in z.namelist(), hard)
+                    if not hard:
+                        spec = yaml.safe_load(z.read("data.yaml"))
+                        self.assertEqual(spec["train"], None if demo else "images")
+                        self.assertEqual(spec["val"], "images" if demo else None)

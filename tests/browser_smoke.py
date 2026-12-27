@@ -37,8 +37,16 @@ def verify(page, url, output, root):
         assert footer["y"] + footer["height"] <= page.viewport_size["height"]
         assert canvas["height"] >= 220 and canvas["width"] >= 500
 
+    def check_thumbnails(count):
+        page.wait_for_function("""n=>{
+            const images=[...document.querySelectorAll('img[alt="标注缩略图"]')];
+            return images.length===n && images.every(i=>i.complete && i.naturalWidth>0 &&
+                Math.max(i.naturalWidth, i.naturalHeight)<=640);
+        }""", arg=count)
+
     page.goto(url)
     page.get_by_text("样本预览").first.wait_for()
+    check_thumbnails(4)
     button("回放验证记录")
     page.get_by_text("已回放 20 张").wait_for()
     assert "无候选 6 / 20" in page.locator("body").inner_text()
@@ -100,6 +108,7 @@ def verify(page, url, output, root):
     editor.get_by_text("已保存待复核", exact=False).first.wait_for()
     page.set_viewport_size({"width": 1920, "height": 1080})
     button("数据集管理", True)
+    check_thumbnails(12)
     with page.expect_download() as downloaded:
         button("导出已确认 YOLO")
     downloaded.value.save_as(output/"reviewed.zip")

@@ -132,13 +132,34 @@ def show(img, caption=None):
         st.image(img, channels="BGR", caption=caption, width="stretch")
 
 
+@st.cache_data(max_entries=48, show_spinner=False)
+def thumbnail(path, sha, boxes, names):
+    """按图片与工作框缓存预览，避免翻页时反复解码大图。原图只在检测与审核时使用。"""
+    from store import decode
+    img = decode(Path(path).read_bytes())
+    if img is None:
+        return ""
+    h, w = img.shape[:2]
+    factor = min(1., 640 / max(h, w))
+    if factor < 1:
+        size = (max(1, round(w * factor)), max(1, round(h * factor)))
+        img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", draw(img, boxes, names), [cv2.IMWRITE_JPEG_QUALITY, 91])
+    return base64.b64encode(jpg).decode("ascii") if ok else ""
+
+
 def cards(items, n=4):
     cols = st.columns(n)
     for i, r in enumerate(items):
         with cols[i % n].container(border=True):
-            img = lib.image(r)
-            show(draw(img, r["boxes"], names) if img is not None else None)
             f = r["info"]
+            preview = thumbnail(str((lib.root / r["asset"]).resolve()), f["sha"], r["boxes"], names)
+            if preview:
+                # 只嵌入自行编码的缩略图，快速切页后不再请求上一页临时媒体地址。
+                st.markdown(f'<img alt="标注缩略图" style="display:block;width:100%" '
+                            f'src="data:image/jpeg;base64,{preview}">', unsafe_allow_html=True)
+            else:
+                st.error("图片无法解码")
             st.write(title(r))
             keys = "、".join(sorted({names[b[0]] for b in r["boxes"]}))
             st.caption(

@@ -11,6 +11,7 @@ import numpy as np
 import yaml
 
 from quality import features, parse, yolo
+from triage import mandatory, phase, review_label
 
 SUFFIX = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 STATES = ["未标注", "已预标注", "待复核", "已确认"]
@@ -76,6 +77,7 @@ class Library:
               human INTEGER, pred TEXT DEFAULT '[]', run TEXT DEFAULT '{}', rev INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, sample INTEGER,
               event TEXT, payload TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS repairs(sample INTEGER PRIMARY KEY, added INTEGER NOT NULL);
         """
         )
 
@@ -136,7 +138,8 @@ class Library:
 
     def rows(self, sid):
         return [self._sample(row) for row in self.db.execute(
-            "SELECT * FROM samples WHERE sid=? ORDER BY id", (sid,)
+            """SELECT s.*,coalesce(a.added,0) AS added FROM samples s
+               LEFT JOIN repairs a ON a.sample=s.id WHERE s.sid=? ORDER BY s.id""", (sid,)
         )]
 
     def review_index(self, sid):
@@ -148,7 +151,8 @@ class Library:
 
     def sample(self, sid, sample_id):
         row = self.db.execute(
-            "SELECT * FROM samples WHERE sid=? AND id=?", (sid, sample_id)
+            """SELECT s.*,coalesce(a.added,0) AS added FROM samples s
+               LEFT JOIN repairs a ON a.sample=s.id WHERE s.sid=? AND s.id=?""", (sid, sample_id)
         ).fetchone()
         if not row:
             raise ValueError("当前数据集没有这张图")
@@ -157,21 +161,32 @@ class Library:
     def image(self, r):
         return decode((self.root / r["asset"]).read_bytes())
 
+    def failure(self, r, exc, model):
+        """只保存错误类型，不把文件路径或异常堆栈写入导出包。"""
+        self.update(r, [], run={"failed": True, "error": type(exc).__name__, "model": model})
+
     def update(self, r, boxes, confirm=False, run=None):
         nc = len(self.sets()[r["sid"]][1])
         clean, errors = parse(yolo(boxes), nc)
         if errors or not r["info"]["width"]:
             raise ValueError("框不合法或图片损坏，请检查")
         prediction = run is not None
+        added = r.get("added", 0)
         if prediction:
             pred = boxes
-            if r["human"]:
+            if r["human"] or run.get("failed"):
                 clean, state, issues = r["boxes"], r["state"], r["errors"]
             else:
                 state, issues = STATES[1], []
         else:
             pred, run = r["pred"], r["run"]
             state, issues = STATES[3 if confirm else 2], []
+            # 只计零预测后新增并保留的框。原有导入框、先前人工工作和往返保存不重复计数。
+            before = r["boxes"] if r["human"] else []
+            if phase(r) == "成功无框":
+                added = max(0, min(len(clean), added + len(clean)-len(before)))
+            else:
+                added = min(added, len(clean))
         with self.db:
             cur = self.db.execute(
                 """UPDATE samples SET boxes=?,errors=?,state=?,human=?,
@@ -189,10 +204,14 @@ class Library:
             )
             if not cur.rowcount:
                 raise ValueError("此图刚被修改，请刷新后重试")
+            self.db.execute("INSERT OR REPLACE INTO repairs(sample,added) VALUES(?,?)",
+                            (r["id"],added))
             payload = {"pred": pred, "run": run} if prediction else {"boxes": clean}
+            payload.update(rev=r["rev"]+1, added=added, state=state, before=r["boxes"])
+            event = ("推理失败" if run.get("failed") else "推理") if prediction else state
             self.db.execute(
                 "INSERT INTO history(sample,event,payload) VALUES(?,?,?)",
-                (r["id"], "推理" if prediction else state, dump(payload)),
+                (r["id"], event, dump(payload)),
             )
 
     def history(self, r, limit=-1):
@@ -209,15 +228,16 @@ class Library:
         manifest = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for r in rows:
-                if not hard and (r["state"] != STATES[3] or r["blocked"]):
+                if not hard and (mandatory(r) or r["state"] != STATES[3] or r["blocked"]):
                     continue
                 key = f"rv_{r['id']:06}"
                 z.write(self.root / r["asset"], "images/" + key + Path(r["asset"]).suffix)
-                if r["state"] != STATES[0] and not r["errors"]:
+                if not r["errors"] and (r["boxes"] or r["state"] == STATES[3]):
                     z.writestr("labels/" + key + ".txt", yolo(r["boxes"]))
                 manifest.append(
                     dict(
                         key=key,
+                        inference=phase(r), review=review_label(r), added=r.get("added",0),
                         **{
                             k: r[k]
                             for k in [

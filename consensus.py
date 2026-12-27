@@ -8,7 +8,7 @@ from detector import Detector
 from quality import iou
 
 
-def fuse(views, nc=3):
+def explain(views, nc=3):
     candidates = sorted(
         ((b[5], v, b) for v, boxes in enumerate(views) for b in boxes), key=lambda x: -x[0]
     )
@@ -27,8 +27,30 @@ def fuse(views, nc=3):
         cls = max(range(nc), key=votes.__getitem__)
         chosen = [b for b in members.values() if b[0] == cls]
         coords = [sum(b[5] * b[i] for b in chosen) / votes[cls] for i in range(1, 5)]
-        result.append([cls, *coords, votes[cls] / len(views)])
-    return sorted(result, key=lambda x: -x[-1])
+        final = [cls, *coords, votes[cls] / len(views)]
+        # 四视图顺序固定，0/1 为 s，2/3 为 n，奇数为还原后的翻转图。
+        flags = []
+        if sum(v > 0 for v in votes) > 1:
+            flags.append("类别分歧")
+        if any(iou(a,b)<.65 for a in members.values() for b in members.values()):
+            flags.append("位置分歧")
+        if len(views)==4:
+            if len({k//2 for k in members}) == 1:
+                flags.append("单模型独占")
+            for k in (0,2):
+                a,b = members.get(k), members.get(k+1)
+                if (a is None) != (b is None) or (a and b and (a[0]!=b[0] or iou(a,b)<.65)):
+                    flags.append("增强不一致")
+                    break
+            if not flags:
+                flags.append("多模型一致")
+        result.append(dict(box=final, votes=votes, support=len(chosen), flags=flags,
+                           members=[dict(view=k, raw=b) for k,b in members.items()]))
+    return sorted(result, key=lambda x: -x["box"][-1])
+
+
+def fuse(views, nc=3):
+    return [x["box"] for x in explain(views, nc)]
 
 
 class Consensus:
@@ -52,14 +74,16 @@ class Consensus:
                         b[1] = 1 - b[1]
                 views.append(boxes)
                 cost += meta["network_ms"]
-        pred = [b for b in fuse(views, len(self.names)) if b[-1] >= conf]
+        trace = [x for x in explain(views, len(self.names)) if x["box"][5]>=conf]
+        pred = [x["box"] for x in trace]
         meta.update(
             model="双模型复核",
             conf=conf,
             network_ms=round(cost, 2),
             ms=round((time.perf_counter() - start) * 1000, 2),
             models={m.path.name: m.sha for m in self.models},
-            views=views,
+            views=views, trace=trace, raw_conf=.01, cluster=.5,
+            sources=[dict(model=m.path.name, flip=f) for m in self.models for f in (False,True)],
         )
         meta.pop("sha256", None)
         return pred, meta

@@ -12,7 +12,7 @@ from quality import pair
 from store import decode
 
 
-def metrics(report, conf):
+def metrics(report, conf, match_iou=0.5):
     n = len(report["names"])
     # 行为真值，列为预测；最后一行是多报，最后一列是漏检。
     cm = np.zeros((n + 1, n + 1), dtype=int)
@@ -25,7 +25,7 @@ def metrics(report, conf):
         for same in (True, False):
             pids = [i for i in range(len(ps)) if i not in matched_p]
             gids = [i for i in range(len(gt)) if i not in matched_g]
-            for a, b, _ in pair([ps[i] for i in pids], [gt[j] for j in gids], 0.5, same):
+            for a, b, _ in pair([ps[i] for i in pids], [gt[j] for j in gids], match_iou, same):
                 i, j = pids[a], gids[b]
                 cm[gt[j][0], ps[i][0]] += 1
                 matched_p.add(i)
@@ -37,7 +37,7 @@ def metrics(report, conf):
         for j, g in enumerate(gt):
             if j not in matched_g:
                 cm[g[0], n] += 1
-        correct = sum(1 for _ in pair(ps, gt, 0.5, True))
+        correct = sum(1 for _ in pair(ps, gt, match_iou, True))
         wrong = len(matched_p) - correct
         cases.append(dict(item, pred=ps, fp=fp + wrong, fn=fn + wrong, wrong=wrong))
     tp = int(cm.trace())

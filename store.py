@@ -165,12 +165,16 @@ class Library:
         """只保存错误类型，不把文件路径或异常堆栈写入导出包。"""
         self.update(r, [], run={"failed": True, "error": type(exc).__name__, "model": model})
 
-    def update(self, r, boxes, confirm=False, run=None):
+    def update(self, r, boxes, confirm=False, run=None, origins=None):
         nc = len(self.sets()[r["sid"]][1])
         clean, errors = parse(yolo(boxes), nc)
         if errors or not r["info"]["width"]:
             raise ValueError("框不合法或图片损坏，请检查")
         prediction = run is not None
+        hint_links = []
+        if not prediction and origins is not None:
+            from clues import describe_origins
+            hint_links = describe_origins(r, nc, origins, len(boxes))
         added = r.get("added", 0)
         if prediction:
             pred = boxes
@@ -207,6 +211,8 @@ class Library:
             self.db.execute("INSERT OR REPLACE INTO repairs(sample,added) VALUES(?,?)",
                             (r["id"],added))
             payload = {"pred": pred, "run": run} if prediction else {"boxes": clean}
+            if hint_links:
+                payload["adopted_hints"] = hint_links
             payload.update(rev=r["rev"]+1, added=added, state=state, before=r["boxes"])
             event = ("推理失败" if run.get("failed") else "推理") if prediction else state
             if prediction and run.get("replay"):

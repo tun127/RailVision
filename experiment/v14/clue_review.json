@@ -1,0 +1,1080 @@
+{
+  "method": "s + n + TTA",
+  "images": 96,
+  "threshold": 0.3,
+  "match": 0.5,
+  "zero": 34,
+  "references": 34,
+  "floors": [
+    {
+      "floor": 0.25,
+      "with_hints": 9,
+      "candidates": 9,
+      "matched": 4,
+      "unmatched": 5,
+      "missed": 30,
+      "cases": [
+        {
+          "name": "val_0000.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0003.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0006.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8757533299050699
+        },
+        {
+          "name": "val_0012.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0013.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0017.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0021.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0022.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0023.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0024.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0025.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0027.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0033.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0036.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0038.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0044.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0045.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0047.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0051.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0055.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.737852122203267
+        },
+        {
+          "name": "val_0058.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0059.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0061.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5654329316323441
+        },
+        {
+          "name": "val_0063.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0064.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0073.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0078.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0079.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0080.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0083.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0084.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0086.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0089.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0091.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.7684267394666462
+        }
+      ]
+    },
+    {
+      "floor": 0.22,
+      "with_hints": 21,
+      "candidates": 23,
+      "matched": 12,
+      "unmatched": 11,
+      "missed": 22,
+      "cases": [
+        {
+          "name": "val_0000.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8024088400237899
+        },
+        {
+          "name": "val_0003.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0006.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8757533299050699
+        },
+        {
+          "name": "val_0012.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0013.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0017.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0021.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0022.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0023.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0024.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0025.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5586506884608068
+        },
+        {
+          "name": "val_0027.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0033.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0036.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5735301776479093
+        },
+        {
+          "name": "val_0038.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0044.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0045.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0047.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0051.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0055.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.737852122203267
+        },
+        {
+          "name": "val_0058.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6711329141362652
+        },
+        {
+          "name": "val_0059.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5598312848425371
+        },
+        {
+          "name": "val_0061.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5654329316323441
+        },
+        {
+          "name": "val_0063.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0064.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6543280393411003
+        },
+        {
+          "name": "val_0073.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0078.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8814419773797645
+        },
+        {
+          "name": "val_0079.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0080.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8568190630107775
+        },
+        {
+          "name": "val_0083.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0084.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0086.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0089.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0091.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.7684267394666462
+        }
+      ]
+    },
+    {
+      "floor": 0.2,
+      "with_hints": 23,
+      "candidates": 29,
+      "matched": 13,
+      "unmatched": 16,
+      "missed": 21,
+      "cases": [
+        {
+          "name": "val_0000.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8024088400237899
+        },
+        {
+          "name": "val_0003.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0006.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8757533299050699
+        },
+        {
+          "name": "val_0012.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0013.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0017.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6207096645147906
+        },
+        {
+          "name": "val_0021.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0022.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0023.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0024.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0025.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5586506884608068
+        },
+        {
+          "name": "val_0027.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0033.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0036.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5735301776479093
+        },
+        {
+          "name": "val_0038.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0044.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0045.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0047.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0051.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0055.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.737852122203267
+        },
+        {
+          "name": "val_0058.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6711329141362652
+        },
+        {
+          "name": "val_0059.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5598312848425371
+        },
+        {
+          "name": "val_0061.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5654329316323441
+        },
+        {
+          "name": "val_0063.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0064.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6543280393411003
+        },
+        {
+          "name": "val_0073.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0078.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8814419773797645
+        },
+        {
+          "name": "val_0079.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0080.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8568190630107775
+        },
+        {
+          "name": "val_0083.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0084.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0086.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0089.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0091.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.7684267394666462
+        }
+      ]
+    },
+    {
+      "floor": 0.15,
+      "with_hints": 25,
+      "candidates": 37,
+      "matched": 15,
+      "unmatched": 22,
+      "missed": 19,
+      "cases": [
+        {
+          "name": "val_0000.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8024088400237899
+        },
+        {
+          "name": "val_0003.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0006.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8757533299050699
+        },
+        {
+          "name": "val_0012.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0013.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0017.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6207096645147906
+        },
+        {
+          "name": "val_0021.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0022.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0023.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0024.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0025.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.5586506884608068
+        },
+        {
+          "name": "val_0027.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0033.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6732430736658745
+        },
+        {
+          "name": "val_0036.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5735301776479093
+        },
+        {
+          "name": "val_0038.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0044.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.563068643484321
+        },
+        {
+          "name": "val_0045.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0047.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0051.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0055.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.737852122203267
+        },
+        {
+          "name": "val_0058.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6711329141362652
+        },
+        {
+          "name": "val_0059.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5598312848425371
+        },
+        {
+          "name": "val_0061.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5654329316323441
+        },
+        {
+          "name": "val_0063.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0064.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6543280393411003
+        },
+        {
+          "name": "val_0073.jpg",
+          "candidates": 3,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0078.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8814419773797645
+        },
+        {
+          "name": "val_0079.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0080.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8568190630107775
+        },
+        {
+          "name": "val_0083.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0084.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0086.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0089.jpg",
+          "candidates": 3,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0091.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.7684267394666462
+        }
+      ]
+    },
+    {
+      "floor": 0.1,
+      "with_hints": 31,
+      "candidates": 52,
+      "matched": 16,
+      "unmatched": 36,
+      "missed": 18,
+      "cases": [
+        {
+          "name": "val_0000.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8024088400237899
+        },
+        {
+          "name": "val_0003.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0006.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8757533299050699
+        },
+        {
+          "name": "val_0012.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0013.jpg",
+          "candidates": 3,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0017.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.6207096645147906
+        },
+        {
+          "name": "val_0021.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0022.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0023.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0024.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0025.jpg",
+          "candidates": 2,
+          "matched": 1,
+          "best_iou": 0.5586506884608068
+        },
+        {
+          "name": "val_0027.jpg",
+          "candidates": 0,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0033.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6732430736658745
+        },
+        {
+          "name": "val_0036.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5735301776479093
+        },
+        {
+          "name": "val_0038.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5074271432744524
+        },
+        {
+          "name": "val_0044.jpg",
+          "candidates": 3,
+          "matched": 1,
+          "best_iou": 0.563068643484321
+        },
+        {
+          "name": "val_0045.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0047.jpg",
+          "candidates": 3,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0051.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0055.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.737852122203267
+        },
+        {
+          "name": "val_0058.jpg",
+          "candidates": 3,
+          "matched": 1,
+          "best_iou": 0.6711329141362652
+        },
+        {
+          "name": "val_0059.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5598312848425371
+        },
+        {
+          "name": "val_0061.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.5654329316323441
+        },
+        {
+          "name": "val_0063.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0064.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.6543280393411003
+        },
+        {
+          "name": "val_0073.jpg",
+          "candidates": 4,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0078.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8814419773797645
+        },
+        {
+          "name": "val_0079.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0080.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.8568190630107775
+        },
+        {
+          "name": "val_0083.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0084.jpg",
+          "candidates": 2,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0086.jpg",
+          "candidates": 1,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0089.jpg",
+          "candidates": 3,
+          "matched": 0,
+          "best_iou": null
+        },
+        {
+          "name": "val_0091.jpg",
+          "candidates": 1,
+          "matched": 1,
+          "best_iou": 0.7684267394666462
+        }
+      ]
+    }
+  ]
+}

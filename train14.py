@@ -1,10 +1,10 @@
 """控制实验。原始目录只读，训练在独立副本执行；只比较续训的输入尺寸。"""
 from pathlib import Path
+import argparse
 import csv
 import hashlib
 import json
 import shutil
-import sys
 import numpy as np
 from detector import BASE
 from quality import parse, iou
@@ -57,16 +57,39 @@ def audit(source):
     print(json.dumps(result))
 
 
+def saved_result(size):
+    """只读取既有记录。不加载 PyTorch，也不假定当前目录仍保留全部训练检查点。"""
+    path = OUT / f"s{size}.json"
+    if not path.is_file():
+        return None
+    record = json.loads(path.read_bytes())
+    if record["config"]["imgsz"] != size:
+        raise ValueError(f"{path.name} 与记录中的训练尺寸不符，请核对实验目录")
+    return (f"训练 {size} · {record['config']['epochs']} 轮 · "
+            f"416 输入 mAP50 {record['416']['map50']:.2%} · "
+            f"512 输入 mAP50 {record['512']['map50']:.2%}")
+
+
 def train(size):
+    if size not in (416, 512):
+        raise ValueError("仅支持 416 和 512 两组对照")
+    previous = saved_result(size)
+    if previous:
+        print("已归档，跳过训练。", previous)
+        return
+    root = DATA.parent / f"s{size}"
+    if root.exists() or (OUT / f"s{size}.csv").exists():
+        raise FileExistsError("存在未完成或未归档的实验，请先核查已有记录")
+    if not (OUT / "audit.json").is_file() or not (DATA / "data.yaml").is_file():
+        raise FileNotFoundError("请先在独立副本执行 train14.py audit expanded 并核查数据")
+    # 仅在用户明确指定尺寸、无历史结果且已有数据审计时才初始化训练依赖。
     import torch
     from ultralytics import YOLO
     from ultralytics.data import utils
+    if not torch.cuda.is_available():
+        raise RuntimeError("可选续训需要 CUDA。查看历史结果可直接执行 python train14.py")
     utils.check_font = lambda *args, **kwargs: None
-    assert size in (416, 512) and torch.cuda.is_available()
     free = torch.cuda.mem_get_info()[0] / 2**30
-    root = DATA.parent / f"s{size}"
-    if root.exists() or (OUT/f"s{size}.json").exists():
-        raise FileExistsError(root)
     # 两组按同一显存预算选批量。重跑时使用新目录，不覆盖结果。
     budget = DATA.parent/"batch.txt"
     if not budget.exists():
@@ -92,8 +115,23 @@ def train(size):
     print(record)
 
 
-if __name__ == "__main__":
-    if sys.argv[1]=="audit":
-        audit(Path(sys.argv[2]))
+def main(args=None):
+    parser = argparse.ArgumentParser(description="默认查看已有实验。仅指定尺寸时才尝试续训。")
+    parser.add_argument("action", nargs="?", choices=["summary", "audit", "416", "512"],
+                        default="summary")
+    parser.add_argument("dataset", nargs="?", type=Path, help="仅 audit 使用")
+    opts = parser.parse_args(args)
+    if (opts.action == "audit") != (opts.dataset is not None):
+        parser.error("仅 audit 模式需要指定数据目录")
+    if opts.action == "summary":
+        print("只读模式 · 本次未训练模型")
+        for size in (416, 512):
+            print(saved_result(size) or f"{size} 暂无归档结果")
+    elif opts.action == "audit":
+        audit(opts.dataset)
     else:
-        train(int(sys.argv[1]))
+        train(int(opts.action))
+
+
+if __name__ == "__main__":
+    main()

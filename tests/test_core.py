@@ -67,7 +67,7 @@ class Core(unittest.TestCase):
         )
         row = self.rows()[0]
         self.assertTrue(row["blocked"])
-        self.assertEqual(row["reasons"]["高重叠"], 15)
+        self.assertEqual(row["reasons"]["高重叠"], 5)
 
     def test_disagreements(self):
         self.lib.add(self.sid, [("t.png", self.raw, yolo([self.box]))])

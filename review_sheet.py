@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 
 import cv2
-from quality import corners, pair, yolo
+from quality import corners, audit_pairs, yolo
 
 
 def graphic(img, boxes, names, color):
@@ -39,7 +39,7 @@ def printable(row, names, image):
         raise ValueError("请先运行推理并确认工作标注")
     pred, boxes = row["pred"], row["boxes"]
     run = row["run"]
-    matches = {i: (j, v) for i, j, v in pair(pred, boxes, 0.5)}
+    matches = {i: (j, v) for i, j, v in audit_pairs(pred, boxes, 0.5)}
     paired = {j for j, v in matches.values()}
     lines = []
     for i, b in enumerate(pred):

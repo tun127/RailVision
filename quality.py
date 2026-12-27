@@ -20,7 +20,8 @@ DEFAULT = dict(
     high=0.7,
     match=0.5,
 )
-WEIGHTS = {"低置信度": 20, "人机分歧": 35, "高重叠": 15, "小目标密集": 15, "图像异常": 15}
+WEIGHTS = {"人机分歧": 25, "模型分歧": 20, "低置信度": 15, "增强不稳": 15,
+           "小目标或密集": 10, "图像异常": 10, "高重叠": 5}
 IMAGE_TAGS = {"图片损坏", "完全重复", "近似重复", "疑似模糊", "亮度异常", "分辨率异常"}
 BLOCK = {"图片损坏", "类别异常", "宽高非法", "坐标越界", "格式异常", "重复框", "标签缺失"}
 
@@ -109,7 +110,20 @@ def pair(pred, gt, threshold, same=False):
             yield i, j, v
 
 
+def audit_pairs(pred, gt, threshold=.1):
+    """质检先最大化合法配对数，再最大化总 IoU。错类仍可配对。"""
+    from scipy.optimize import linear_sum_assignment
+    if not pred or not gt:
+        return []
+    overlap = np.array([[iou(p, g) for g in gt] for p in pred])
+    valid = overlap >= threshold
+    score = np.where(valid, min(overlap.shape) + 1 + overlap, 0.)
+    a, b = linear_sum_assignment(score, maximize=True)
+    return [(int(i), int(j), float(overlap[i,j])) for i,j in zip(a,b) if valid[i,j]]
+
+
 def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
+    from triage import phase, mandatory
     seen, hashes = {}, []
     for r in rows:
         f = r["info"]
@@ -160,9 +174,24 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
             if p[5] < cfg["low"]:
                 flag("低置信度", f"预测 {i} · {p[5]:.2%}")
         # 模型自己的候选不能当真值。空标签只提示冲突，绝不自动改写。
-        if r["human"] and r["run"] and not r["errors"]:
+        status = phase(r)
+        if mandatory(r):
+            flag("零预测待复核", "请补框或明确确认无目标")
+        if status == "推理失败":
+            flag("推理失败", r["run"]["error"])
+        trace = r["run"].get("trace")
+        if trace is None and len(r["run"].get("views", [])) == 4:
+            # 1.3 旧库只保存视图。按原阈值还原，保持审计兼容。
+            from consensus import explain
+            views = r["run"]["views"]
+            nc = max((b[0]+1 for v in views for b in v), default=1)
+            trace = [x for x in explain(views, nc) if x["box"][5] >= r["run"]["conf"]]
+        evidence = {t for x in trace or [] for t in x["flags"]}
+        for t in sorted(evidence - {"多模型一致"}):
+            flag(t, "可在融合溯源页查看投票")
+        if r["human"] and status.startswith("成功") and not r["errors"]:
             used, taken = set(), set()
-            for i, j, v in pair(pred, boxes, 0.1):
+            for i, j, v in audit_pairs(pred, boxes):
                 used.add(i)
                 taken.add(j)
                 detail = f"预测 {i+1} / 框 {j+1} · IoU {v:.2f}"
@@ -172,9 +201,9 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
                     flag("疑似定位偏差", detail)
             for i, p in enumerate(pred):
                 if i not in used and p[5] >= cfg["high"]:
-                    flag(
-                        "疑似漏标" if boxes else "负样本分歧", f"预测 {i+1} · {p[5]:.2%}，人工判断"
-                    )
+                    duplicate = any(iou(p,pred[k]) >= .85 and p[0]==pred[k][0] for k in used)
+                    tag = "重复预测" if duplicate else ("疑似漏标" if boxes else "负样本分歧")
+                    flag(tag, f"预测 {i+1} · {p[5]:.2%}，人工判断")
             for j in set(range(len(boxes))) - taken:
                 flag("模型未命中", f"框 {j+1}，核对模型与标签")
         tags = {x[0] for x in issues}
@@ -183,13 +212,20 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
             "人机分歧": bool(
                 tags & {"疑似错标", "疑似定位偏差", "疑似漏标", "负样本分歧", "模型未命中"}
             ),
-            "高重叠": bool(tags & {"高重叠", "重复框"}),
-            "小目标密集": tiny >= cfg["dense"],
+            "模型分歧": bool(tags & {"类别分歧", "位置分歧", "单模型独占"}),
+            "增强不稳": "增强不一致" in tags,
+            "高重叠": bool(tags & {"高重叠", "重复框", "重复预测"}),
+            "小目标或密集": bool(tiny or len(boxes) >= cfg["dense"]),
             "图像异常": bool(tags & IMAGE_TAGS),
         }
-        reasons = {k: weights[k] for k, v in factors.items() if v}
+        total = sum(weights.values())
+        if total <= 0 or min(weights.values()) < 0:
+            raise ValueError("权重须非负且至少一项大于零")
+        reasons = {k: round(100*weights[k]/total, 2) for k, v in factors.items() if v}
+        r["unknown"] = status in ("尚未推理", "推理失败", "成功无框")
         r.update(
-            issues=issues, reasons=reasons, score=sum(reasons.values()), blocked=bool(tags & BLOCK)
+            issues=issues, reasons=reasons, score=min(100,round(sum(reasons.values()),2)),
+            blocked=bool(tags & BLOCK) or mandatory(r)
         )
         if only_id is not None:
             break

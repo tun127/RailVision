@@ -136,7 +136,7 @@ def verify(page, url, output, root):
           " second hint, history, reviewed ZIP, reset, user isolation")
 
 
-def main():
+def main(check=verify, demo=True):
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", default=sys.executable, help="项目环境的 Python")
     parser.add_argument("--out", type=Path, help="可选截图和本次验证导出目录")
@@ -150,7 +150,7 @@ def main():
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "RV_START_DEMO": "1", "RV_HOME": str(root/"library"),
+        env = {**os.environ, "RV_START_DEMO": "1" if demo else "0", "RV_HOME": str(root/"library"),
                "RV_DEMO_ROOT": str(root/"demos")}
         proc = subprocess.Popen([args.python, "-m", "streamlit", "run", "app.py",
             "--server.address", "127.0.0.1", "--server.port", str(port), "--server.headless", "true"],
@@ -174,7 +174,7 @@ def main():
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 try:
-                    verify(page, url, output, root)
+                    check(page, url, output, root)
                     assert not errors, errors
                 except Exception:
                     print(page.locator("body").inner_text()[-700:], errors, flush=True)

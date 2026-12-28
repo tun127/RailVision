@@ -48,3 +48,23 @@ body.busy #board {cursor:progress!important}
   #target {max-width:132px}
 }
 @media(max-width:665px){#hint{display:none}#zoomBar{margin-left:auto}#target{max-width:100px}}
+
+#annotate {background:#123a43;border-color:#318e88;color:#89fff0}
+#railClasses {gap:2px}
+#railClasses button {padding:0 7px;color:#bcd0e5}
+#railClasses button.on {background:#143c46;color:#72f5e4;border-color:#3dcdb8}
+#autoLabel {margin-left:auto;color:#c1d9ec}
+#hint {margin-left:4px}
+#zoomBar {margin-left:0}
+#notice {z-index:1}
+button:focus-visible,select:focus-visible {outline:2px solid #72f5e4;outline-offset:1px}
+@media(max-width:960px) {
+  #hint {display:none}
+  #railClasses button {padding:0 5px}
+  #status {gap:5px}
+  #zoomBar button {padding:0 6px}
+}
+@media(max-width:600px) {
+  #autoLabel {margin-left:0}
+  #status {padding:5px 0}
+}

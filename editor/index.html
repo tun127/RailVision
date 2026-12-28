@@ -9,6 +9,11 @@
   <div class="group">
     <button id="move" class="on" title="选择 / 移动 (V)">选择</button>
     <button id="add" title="拖出一个框 (W)">＋ 画框</button>
+    <div class="group" id="railClasses" aria-label="钢轨缺陷类别" hidden>
+      <button title="剥落 · spalling (1)">1 剥落</button>
+      <button title="轮轨烧伤 · wheel burn (2)">2 烧伤</button>
+      <button title="压溃 · squat (3)">3 压溃</button>
+    </div>
     <select id="cls" aria-label="目标类别" title="类别 (1–9)"></select>
   </div>
   <div class="group">
@@ -16,6 +21,7 @@
     <button id="undo" title="撤销 (Ctrl+Z)">撤销</button>
     <button id="redo" title="重做 (Ctrl+Y)">重做</button>
   </div>
+  <button id="annotate" hidden title="外部模型 · 416 px · 置信度 0.30 · 不覆盖已有框 (P)">P　RailGuard 预标注</button>
   <button id="restore" title="用模型候选替换工作框，可以撤销">采用模型框</button>
   <label class="ai" id="ghostLabel"><input type="checkbox" id="ghost">叠加预测</label>
   <div class="group" id="suggestions" hidden>
@@ -33,6 +39,7 @@
   <span id="counter"></span>
   <span id="draft"></span>
   <span id="hint">正在加载原图…</span>
+  <label id="autoLabel" title="切图或换框时自动放大目标，按 0 随时回到全图"><input type="checkbox" id="follow">跟随聚焦</label>
   <div id="zoomBar" class="group">
     <button id="out" title="缩小" aria-label="缩小">−</button>
     <button id="fit" title="适应画布 (0)">100%</button>
@@ -46,7 +53,7 @@
     <button id="next" title="下一张 (D)" aria-label="下一张">›</button>
   </div>
   <select id="target" aria-label="当前标注框" title="切换框 (Q / E)"></select>
-  <label id="negative" hidden><input type="checkbox" id="emptyOK">确认为无目标</label>
+  <label id="negative" hidden><input type="checkbox" id="emptyOK">确认为无目标 (N)</label>
   <div class="group actions">
     <button id="save" title="保存待复核 (Ctrl+S)">保存待复核</button>
     <button id="confirm" title="确认标注 (Enter)">确认标注 ✓</button>

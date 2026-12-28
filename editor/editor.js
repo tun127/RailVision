@@ -9,7 +9,10 @@ let data, image, boxes=[], selected=-1, mode="move", drag=null, space=false;
 let undoStack=[], redoStack=[], pending=null, draftKey="", saved="", lastAck="";
 let width=0, height=0, zoom=1, center=[.5,.5], view, frame=0, timer, resizeFrame;
 let peek=false, origins=[];
-const labelAreas=[];
+const labelAreas=[], workLabels=[];
+const classButtons=Array.from($("railClasses").children);
+const className=id=>data.rail?["剥落","轮轨烧伤","压溃"][id]:data.names[id];
+const follow=()=>{if($("follow").checked && boxes[selected]) locate();};
 const focusCanvas = () => canvas.focus({preventScroll:true});
 function notice(text, warn=false) {
   clearTimeout(timer);
@@ -84,6 +87,11 @@ function corners(b) {
   const [x,y,r,s]=rect(b);
   return [[x,y],[r,y],[r,s],[x,s]];
 }
+function edgeHandles(b) {
+  const [l,t,r,s]=rect(b), x=(l+r)/2, y=(t+s)/2;
+  return [[l,y],[x,t],[r,y],[x,s]].map((p,k)=>
+    (k%2?r-l:s-t)>=28 ? p : null);
+}
 function outline(b,i,layer) {
   const [x,y,r,s]=rect(b);
   if (r<0 || s<0 || x>width || y>height) return;
@@ -98,8 +106,9 @@ function outline(b,i,layer) {
   if (active) {
     const n=Math.min(8,Math.max(4,Math.min(r-x,s-y)/3));
     for (const [a,d] of corners(b)) ctx.fillRect(a-n/2,d-n/2,n,n);
+    for (const p of edgeHandles(b)) if(p) ctx.fillRect(p[0]-3,p[1]-3,6,6);
   }
-  const title=data.names[b[0]];
+  const title=className(b[0]);
   const label=layer==="weak"?"提示 "+title+" "+b[5].toFixed(3):
     layer==="ai"?"AI "+title+" "+b[5].toFixed(2):layer==="ref"?"参考 "+title:"#"+(i+1)+" "+title;
   ctx.font="bold 12px sans-serif";
@@ -113,6 +122,7 @@ function outline(b,i,layer) {
   const [u,v]=places.find(free) || places[0];
   const left=clamp(u,0,width-w), top=clamp(v,0,height-19);
   labelAreas.push([left,top,left+w,top+19]);
+  if(layer==="work") workLabels.unshift({left,top,w,i});
   ctx.fillRect(left,top,w,19);
   ctx.fillStyle="#07162b";
   ctx.fillText(label,left+5,top+14);
@@ -126,7 +136,7 @@ function paint() {
   if (!image || !view) return;
   ctx.drawImage(image,view.x,view.y,view.w,view.h);
   if (peek) return;
-  labelAreas.length=0;
+  labelAreas.length=workLabels.length=0;
   if ($("ghost").checked) data.pred.forEach((b,i)=>outline(b,i,"ai"));
   const weak=+$("weak").value;
   if ($("preview").checked && data.hints[weak] && !origins.includes(weak))
@@ -135,8 +145,10 @@ function paint() {
   if (boxes[selected]) outline(boxes[selected],selected,"work");
   if ($("reference").checked) data.reference.forEach((b,i)=>outline(b,i,"ref"));
   const b=boxes[selected];
+  // 只为未改动的模型框显示模型分数，人工修改后避免把分数归给新框。
+  const pred=b && data.pred.find(p=>p.length>5 && b.every((v,k)=>Math.abs(v-p[k])<1e-6));
   $("counter").textContent=boxes.length+" 个框"+(b?"　#"+(selected+1)+" · "+
-    Math.round(b[3]*image.width)+" × "+Math.round(b[4]*image.height)+" px":"");
+    Math.round(b[3]*image.width)+" × "+Math.round(b[4]*image.height)+" px":"")+(pred?"　AI "+pred[5].toFixed(2):"");
 }
 
 // 只在一次完整编辑结束时写草稿和撤销栈。浏览器不缓存图像或完整预测记录。
@@ -169,9 +181,17 @@ function sync() {
   if(old!==!empty) scheduleLayout();
   if(!empty) $("emptyOK").checked=false;
   $("target").replaceChildren(new Option("未选中","-1"),...boxes.map((b,i)=>
-    new Option("#"+(i+1)+" "+data.names[b[0]],i)));
+    new Option("#"+(i+1)+" "+className(b[0]),i)));
   $("target").value=selected;
   if(boxes[selected]) $("cls").value=boxes[selected][0];
+  classButtons.forEach((btn,i)=>{
+    btn.disabled=busy;
+    btn.classList.toggle("on",+$("cls").value===i);
+    btn.setAttribute("aria-pressed",String(+$("cls").value===i));
+  });
+  $("annotate").hidden=!data.quick;
+  $("annotate").disabled=busy || !data.quick || !empty || saved!==JSON.stringify(boxes);
+  $("follow").disabled=busy;
   for(const id of ["add","move"]) $(id).classList.toggle("on",mode===id);
   for(const id of ["save","confirm","add","move","cls","target","emptyOK"]) $(id).disabled=busy;
   $("target").disabled=busy || empty;
@@ -191,7 +211,7 @@ function sync() {
   $("confirm").textContent=data.advance?"确认并下一张 →":"确认标注 ✓";
   $("hint").textContent=pending?"处理中，请稍候…":mode==="add"?"拖动绘制 · Esc 取消":
     preview && !used?"黄色虚线仅作提示 · 请核对全图":
-    $("reference").checked?"紫色参考框仅供比对":"滚轮缩放 · 空格拖动 · Enter 确认";
+    $("reference").checked?"紫色参考框仅供比对":empty?"W 画框 · N 无目标 · Enter 确认":"Q/E 换框 · H 原图 · Enter 确认";
   canvas.style.cursor=space?"grab":mode==="add"?"crosshair":"default";
   requestPaint();
 }
@@ -222,7 +242,7 @@ function choose(i) {
 function setClass(id) {
   if (id<0 || id>=data.names.length) return;
   $("cls").value=id;
-  if (selected<0) return;
+  if (selected<0) {sync();return;}
   const before=snapshot();
   boxes[selected][0]=id;
   changed(before);
@@ -240,6 +260,10 @@ function hit(x,y) {
     const dist=pts.map(([a,d])=>Math.hypot(a-x,d-y));
     const k=dist.indexOf(Math.min(...dist));
     if (dist[k]<=radius) return {index:selected,corner:k};
+    // 窄框保留中间的移动区域，只在有足够空间的边中点显示手柄。
+    const edge=edgeHandles(b).findIndex((p,k)=>p &&
+      Math.hypot(x-p[0],y-p[1])<=Math.min(8,(k%2?b[4]*view.h:b[3]*view.w)*.35));
+    if(edge>=0) return {index:selected,edge};
   }
   let index=-1,score=Infinity;
   boxes.forEach((b,i)=>{
@@ -248,6 +272,10 @@ function hit(x,y) {
     const cost=d*10+b[3]*b[4];
     if(d<=4 && cost<=score) {score=cost;index=i;}
   });
+  if(index<0) {
+    const tag=workLabels.find(t=>x>=t.left && x<=t.left+t.w && y>=t.top && y<=t.top+19);
+    if(tag) return {index:tag.i,label:true};
+  }
   return {index};
 }
 canvas.onpointerdown=e=>{
@@ -270,10 +298,11 @@ canvas.onpointerdown=e=>{
     origins.push(null);
     selected=boxes.length-1;
   } else {
-    const {index,corner}=hit(x,y);
+    const {index,corner,edge,label}=hit(x,y);
     selected=index;
+    if(label) {sync();follow();return;}
     if(index>=0) {
-      drag={...state,before:snapshot()};
+      drag={...state,before:snapshot(),edge};
       if(corner!==undefined) drag.anchor=original(...corners(boxes[index])[(corner+2)%4]);
     }
   }
@@ -283,8 +312,9 @@ canvas.onpointermove=e=>{
   if (!image || pending) return;
   const [x,y]=screenPoint(e);
   if(!drag) {
-    const {index,corner}=hit(x,y);
-    canvas.style.cursor=space?"grab":mode==="add"?"crosshair":corner!==undefined?
+    const {index,corner,edge,label}=hit(x,y);
+    canvas.style.cursor=space?"grab":mode==="add"?"crosshair":label?"pointer":
+      edge!==undefined?(edge%2?"ns-resize":"ew-resize"):corner!==undefined?
       (corner%2?"nesw-resize":"nwse-resize"):index>=0?"move":"default";
     return;
   }
@@ -296,7 +326,16 @@ canvas.onpointermove=e=>{
     return;
   }
   const b=boxes[selected];
-  if(drag.anchor) {
+  if(drag.edge!==undefined) {
+    // 从拖动起点计算增量，只改变一个方向，另一边固定且不允许翻转。
+    const prev=drag.before.boxes[selected], axis=drag.edge%2, k=axis+1;
+    const lo=prev[k]-prev[k+2]/2, hi=prev[k]+prev[k+2]/2;
+    const step=axis?dy:dx, pixel=1/(axis?image.height:image.width);
+    const left=drag.edge<2?clamp(lo+step,0,hi-pixel):lo;
+    const right=drag.edge<2?hi:clamp(hi+step,lo+pixel,1);
+    b[k]=(left+right)/2;
+    b[k+2]=right-left;
+  } else if(drag.anchor) {
     const [a,d]=drag.anchor, [u,v]=original(x,y);
     boxes[selected]=[b[0],(a+u)/2,(d+v)/2,Math.abs(u-a),Math.abs(v-d)];
   } else {
@@ -339,6 +378,7 @@ function submit(action) {
     return;
   }
   const token=crypto.randomUUID();
+  if(action==="annotate") notice("RailGuard 推理中，首次加载需要几秒…");
   pending={token,key:draftKey,write:action==="confirm" || action==="save"};
   sync();
   send("setComponentValue",{dataType:"json",value:{
@@ -347,6 +387,7 @@ function submit(action) {
   }});
 }
 const tools={
+  annotate:()=>submit("annotate"),
   move:()=>choose(selected),
   add:()=>{mode="add";selected=-1;sync();},
   del:()=>{
@@ -382,11 +423,16 @@ const tools={
   prev:()=>submit("prev"),next:()=>submit("next"),
   save:()=>submit("save"),confirm:()=>submit("confirm")
 };
-for(const [id,fn] of Object.entries(tools)) $(id).onclick=()=>{
+classButtons.forEach((btn,i)=>btn.onclick=()=>{
+  if(!drag && !pending && image) {setClass(i);focusCanvas();}
+});
+$("follow").onchange=()=>{if($("follow").checked) follow();else tools.fit();focusCanvas();};
+for(const [id,fn] of Object.entries(tools)) $(id).onclick=e=>{
+  if((id==="confirm" || id==="save") && e.detail>1) return;
   if(!drag && !pending && image) {fn();focusCanvas();}
 };
 $("cls").onchange=()=>{setClass(+$("cls").value);focusCanvas();};
-$("target").onchange=()=>{choose(+$("target").value);focusCanvas();};
+$("target").onchange=()=>{choose(+$("target").value);follow();focusCanvas();};
 $("ghost").onchange=$("reference").onchange=()=>{sync();focusCanvas();};
 $("preview").onchange=$("weak").onchange=()=>{sync();scheduleLayout();focusCanvas();};
 $("emptyOK").onchange=focusCanvas;
@@ -404,6 +450,9 @@ document.addEventListener("keydown",e=>{
   if(ctrl) {
     if(!["s","z","y"].includes(key)) return;
     $(key==="s"?"save":key==="y"||e.shiftKey?"redo":"undo").click();
+  } else if(key==="n" && !boxes.length) {
+    $("emptyOK").checked=!$("emptyOK").checked;
+    notice($("emptyOK").checked?"已勾选无目标，按 Enter 确认":"已取消无目标");
   } else if(key==="h") {
     peek=true;
     requestPaint();
@@ -416,10 +465,11 @@ document.addEventListener("keydown",e=>{
     changed(before);
   } else if((key==="q" || key==="e") && boxes.length) {
     choose(selected<0?0:(selected+(key==="q"?-1:1)+boxes.length)%boxes.length);
+    follow();
   } else if(/^[1-9]$/.test(key)) {
     setClass(+key-1);
   } else {
-    const id=({a:"prev",d:"next",w:"add",v:"move",f:"locate","0":"fit",
+    const id=({a:"prev",d:"next",p:"annotate",w:"add",v:"move",f:"locate","0":"fit",
       delete:"del",backspace:"del",enter:"confirm","+":"in","=":"in","-":"out"})[key];
     if(!id) return;
     $(id).click();
@@ -463,16 +513,19 @@ function loadImage(a) {
   $("emptyOK").checked=$("reference").checked=false;
   $("preview").checked=false;
   $("weak").replaceChildren(...data.hints.map((b,i)=>
-    new Option("#"+(i+1)+" "+a.names[b[0]]+" · "+b[5].toFixed(3),i)));
+    new Option("#"+(i+1)+" "+className(b[0])+" · "+b[5].toFixed(3),i)));
   $("suggestions").hidden=!data.hints.length;
   $("ghostLabel").hidden=$("restore").hidden=!a.pred.length;
   $("refLabel").hidden=!a.reference?.length;
   $("ghost").disabled=!a.ran;
   if(!a.ran) $("ghost").checked=false;
+  $("railClasses").hidden=!a.rail;
+  $("cls").hidden=!!a.rail;
   const prevClass=$("cls").selectedOptions[0]?.text;
   $("cls").replaceChildren(...a.names.map((n,i)=>new Option(n,i)));
   if(a.names.includes(prevClass)) $("cls").value=a.names.indexOf(prevClass);
   image=null;
+  ctx.clearRect(0,0,width,height);
   saved=JSON.stringify(a.boxes);
   boxes=structuredClone(a.boxes);
   origins=boxes.map(()=>null);
@@ -503,8 +556,20 @@ function loadImage(a) {
     sync();
     storeDraft();
     layout();
+    follow();
     document.body.dataset.ready=a.id;
-    if(resumeFocus) focusCanvas();
+    // Streamlit 首次渲染时 iframe 可能仍为 0 高度或正在切换。
+    // 仅在焦点空闲时重试，不能抢用户已点选的下拉框或侧栏控件。
+    function claimFocus() {
+      if(draftKey!==key || image!==next || document.activeElement!==document.body) return;
+      try {
+        const host=parent.document;
+        if(host.activeElement!==host.body && host.activeElement!==window.frameElement) return;
+      } catch { /* 跨域时仅检查本画布的焦点。 */ }
+      focusCanvas();
+    }
+    requestAnimationFrame(claimFocus);
+    for (const delay of [90,220,450]) setTimeout(claimFocus,delay);
   };
   next.onerror=()=>notice("图像加载失败，请重新选择图片",true);
   next.src=a.img;

@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import uuid
 from triage import phase, mandatory, totals, review_label, select_cases
 import json
@@ -16,6 +17,7 @@ import streamlit.components.v1 as components
 from detector import BASE, RAIL, Detector
 from quality import DEFAULT, WEIGHTS, inspect, corners
 from review_flow import apply_action, neighbors
+import preannotation as ai
 from clues import suggestions
 from store import Library, STATES, files, class_names
 
@@ -95,7 +97,7 @@ def flash(msg):
     st.rerun()
 
 
-@st.cache_resource(max_entries=2)
+@st.cache_resource(max_entries=2, show_spinner=False)
 def load(path, mtime):
     return Detector(path)
 
@@ -342,18 +344,21 @@ def detect():
     left, right = st.columns([2.75, 1])
     with right.container(border=True):
         st.subheader("推理参数")
-        models = [Path("models/rail_s.pt"),Path("models/rail_refined.pt")] if demo_mode else sorted(Path("models").glob("*.pt"))
-        pair_paths = [Path("models/rail_s.pt"), Path("models/rail_refined.pt")]
-        dual = "双模型复核"
-        choices = ([dual] if names == RAIL and all(p.exists() for p in pair_paths) else []) + models
+        pair_paths, dual = ai.PAIR, ai.DUAL
+        choices = ai.choices(names, demo_mode)
         model = st.selectbox(
-            "本地权重", choices, format_func=lambda p: p if isinstance(p, str) else p.name
+            "本地权重", choices, format_func=lambda p: p if isinstance(p, str) else p.name,
+            key=f"model_{sid}_{demo_mode}",
         )
+        if names == RAIL and ai.RG not in choices:
+            st.caption("RailGuard 未安装或校验未通过，已回退到本地可用模型。")
         if model is None:
             st.info("请在 models 中放入可信 .pt 文件")
             return
         if model == dual:
             st.caption("YOLOv8s + YOLOv8n，各看原图和镜像。四次前向，分数为同类支持分的平均。")
+        elif model == ai.RG:
+            st.caption("RailGuard · 外部 YOLOv8s · 钢轨三类　推荐 416 / 0.30")
         elif model.name == "rail_s512.pt":
             st.caption("钢轨三类 · 512 续训对照，建议输入 512")
         elif model.name == "rail_s.pt":
@@ -370,8 +375,8 @@ def detect():
             "融合分数" if model == dual else "Confidence",
             0.01,
             0.95,
-            0.30 if model == dual else 0.25,
-            0.01,
+            ai.RG_CONF if model == ai.RG else 0.30 if model == dual else 0.25,
+            0.01, key=f"conf_{sid}_{model}",
         )
         if model == dual:
             st.caption("0.30 减少候选框 · 0.20 找回更多目标。分数不是缺陷发生概率。")
@@ -380,16 +385,21 @@ def detect():
             st.caption("固定输入 416 × 416　·　NMS IoU 0.50")
         else:
             nms = st.slider("NMS IoU", 0.05, 0.95, 0.50, 0.05)
-            size = st.select_slider("输入尺寸", [320, 416, 512, 640], value=512 if model != dual and model.name == "rail_s512.pt" else 416)
+            size = st.select_slider("输入尺寸", [320, 416, 512, 640], value=512 if model != dual and model.name == "rail_s512.pt" else 416, key=f"size_{sid}_{model}")
         scope = st.selectbox("处理范围", ["当前图片", "所有未标注", "全部可读图片"])
         st.caption("调整后点击推理。已有人工作业或导入标签时，只更新预测。")
-        if st.button("运行推理", type="primary", width="stretch"):
+        run_only = st.button("运行推理", type="primary", width="stretch")
+        review_after = st.button("推理并审核本批", width="stretch", help="完成后只显示本次推理成功的图片")
+        if run_only or review_after:
             batch = (
                 [r] if scope == "当前图片" else [
                     x for x in rows if x["info"]["width"]
                     and (scope == "全部可读图片" or x["state"] == STATES[0])
                 ]
             )
+            if not batch:
+                st.info("没有符合条件的图片，请调整处理范围。")
+                return
             try:
                 if model == dual:
                     from consensus import Consensus
@@ -406,16 +416,22 @@ def detect():
             else:
                 bar = st.progress(0)
                 failures = 0
+                completed = []
                 for i, x in enumerate(batch):
                     try:
-                        pred, meta = det.predict(lib.image(x), conf, nms, size)
+                        pred, meta = ai.predict(det, lib.image(x), conf, nms, size)
                     except Exception as exc:
                         lib.failure(x, exc, "双模型复核" if model == dual else model.name)
                         failures += 1
                     else:
                         lib.update(x, pred, run=meta)
+                        completed.append(x)
                     bar.progress((i + 1) / len(batch))
-                flash(f"真实推理完成，共 {len(batch)-failures} 张。失败 {failures} 张，已记录本次状态")
+                msg = f"真实推理完成，共 {len(completed)} 张。失败 {failures} 张，已记录本次状态"
+                if review_after and completed:
+                    S.msg = f"已进入审核 · {len(completed)} 张" + (f"　推理失败 {failures} 张" if failures else "")
+                    start_queue(completed, "本次预标注")
+                flash(msg)
         if st.button("进入标注审核", width="stretch"):
             go_to(3, r["id"])
     with left:
@@ -477,7 +493,6 @@ def detect():
 
 def demo_reference(r):
     """仅对原图摘要相同的公开样例开放参考层，绝不写入工作标注。"""
-    import hashlib
     from quality import parse
 
     name = Path(r["source"]).name
@@ -525,10 +540,13 @@ def review_event():
     db = None
     try:
         db = Library(context["root"])
-        target, msg = apply_action(db, context, event)
+        if event.get("action") == "annotate":
+            target, msg = ai.annotate_one(db, context, event, load)
+        else:
+            target, msg = apply_action(db, context, event)
         st.session_state.focus = target
         ack.update(ok=True, note=msg)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, OverflowError) as exc:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, OverflowError, ImportError) as exc:
         ack["error"] = str(exc)
     finally:
         if db is not None:
@@ -555,6 +573,8 @@ def review():
     with right.container(border=True):
         count = sum(row["state"] == "已确认" for row in items)
         st.markdown(f'**复核进度　{pos + 1} / {len(items)}**')
+        if count == len(items):
+            st.success("本批已全部确认" if queue else "本数据集已全部确认")
         st.progress(count / len(items), text=f"已确认 {count} 张　·　还剩 {len(items)-count} 张")
         advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
         skip = st.toggle("跳过已确认图片", value=S.get("skip_done", False), key="review_skip")
@@ -565,6 +585,11 @@ def review():
         pending = next((row for row in items if row["state"] != "已确认"), None)
         if pending and pending["id"] != r["id"] and st.button("定位首张未确认", width="stretch"):
             go_to(3, pending["id"])
+        model_name = r["run"].get("model", "")
+        if r["run"].get("sha256") in ai.DIGESTS:
+            model_name = "RailGuard · 外部模型"
+        if model_name:
+            st.caption(model_name)
         st.caption(f'{r["state"]} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
         if mandatory(r):
             st.warning("零预测 · 请检查全图后补框或确认无目标")
@@ -582,6 +607,7 @@ def review():
             st.success("当前记录未发现异常")
         with st.expander("操作与快捷键"):
             st.markdown(
+                "**P** 未标注图用 RailGuard 预标注　**N** 空图勾选无目标  \n"
                 "**W** 画框　**V** 选择　**Delete** 删除  \n"
                 "**滚轮** 缩放　**空格拖动** 平移  \n"
                 "**F** 放大选中框　**0** 全图  \n"
@@ -591,7 +617,7 @@ def review():
                 "**Ctrl+Z / Y** 撤销与重做  \n"
                 "**A / D** 前后切图　**Enter** 确认  \n"
                 "**Ctrl+S** 保存待复核  \n"
-                "点击画布后可用快捷键。草稿只在当前标签页暂存，请及时保存。"
+                "拖动边中点可单向缩放。勾选跟随聚焦后，切图或换框会自动放大目标。草稿只在当前标签页暂存，请及时保存。"
             )
         if st.button("返回智能检测", width="stretch"):
             go_to(2, r["id"])
@@ -601,6 +627,10 @@ def review():
             if st.checkbox("读取完整历史", key=f'history_{r["id"]}'):
                 st.json(lib.history(r), expanded=False)
     with left:
+        # 延用原工作区的草稿键。独立试用库用路径摘要隔离，避免串用同图草稿。
+        scope = Path(S.demo_root).name if demo_mode else "local"
+        if not demo_mode and lib.root.resolve() != (BASE / "runtime/library").resolve():
+            scope = hashlib.sha256(str(lib.root.resolve()).encode()).hexdigest()[:20]
         S.review_context = dict(
             sid=sid, id=r["id"], rev=r["rev"], root=str(lib.root.resolve()),
             prev=prev, next=nxt, advance=advance,
@@ -609,9 +639,10 @@ def review():
             img=canvas_image(str(lib.root.resolve() / r["asset"]), r["info"]["sha"]),
             names=names, boxes=r["boxes"], pred=r["pred"], id=r["id"], rev=r["rev"],
             sid=sid, sha=r["info"]["sha"], ack=S.get("review_ack"),
+            quick=bool(ai.can_annotate(r, names)), rail=names == RAIL,
             hints=hints, inQueue=bool(queue and queue["sid"] == sid),
             hasPrev=prev is not None, hasNext=nxt is not None,
-            scope=Path(S.get("demo_root","local")).name, ran=phase(r).startswith("成功"), advance=bool(advance and nxt is not None),
+            scope=scope, ran=phase(r).startswith("成功"), advance=bool(advance and nxt is not None),
             reference=demo_reference(r), key="review_editor", on_change=review_event,
             default=None,
         )
@@ -911,7 +942,9 @@ try:
         st.title(pages[S.page])
     if "msg" in S:
         message = S.pop("msg")
-        if "失败" in message and "失败 0 张" not in message:
+        if S.page == 3:
+            st.toast(message)
+        elif "失败" in message and "失败 0 张" not in message:
             st.warning(message)
         else:
             st.success(message)

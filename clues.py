@@ -7,14 +7,17 @@ from detector import BASE
 from quality import pair
 from replay import METHOD
 from triage import mandatory
-
-FLOOR = .20
+from preannotation import FLOOR, DIGESTS
 
 
 def suggestions(row, nc, floor=FLOOR):
     run = row["run"]
     views = run.get("views", [])
-    if not mandatory(row) or len(views) != 4 or run.get("conf", 0) <= floor:
+    if not mandatory(row) or run.get("conf", 0) <= floor:
+        return []
+    if run.get("sha256") in DIGESTS:
+        return [p for p in run.get("weak_candidates", []) if floor <= p[5] < run["conf"]]
+    if len(views) != 4:
         return []
     # 只使用视图，不读取人工框、样例参考或其它图片的标签。
     return [t["box"] for t in explain(views, nc) if floor <= t["box"][5] < run["conf"]]

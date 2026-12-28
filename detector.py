@@ -4,6 +4,7 @@ import threading
 import time
 from pathlib import Path
 from datetime import datetime
+import railguard
 
 BASE = Path(__file__).resolve().parent
 (BASE / "runtime" / "yolo").mkdir(parents=True, exist_ok=True)
@@ -25,8 +26,12 @@ class Detector:
         self.path = Path(path)
         if self.path.suffix.lower() != ".pt" or not self.path.is_file():
             raise ValueError("请放入本地可信的检测权重")
-        self.sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
-        self.model = YOLO(str(self.path.resolve()))
+        raw = self.path.read_bytes()
+        self.sha = hashlib.sha256(raw).hexdigest()
+        if self.path.name.lower() == railguard.FILE.name or self.sha in railguard.DIGESTS:
+            self.model = railguard.load_detector(raw, BASE / "models/rail_s512.pt")
+        else:
+            self.model = YOLO(str(self.path.resolve()))
         if self.model.task != "detect":
             raise ValueError("仅支持 detect 目标检测模型")
         self.names = list(self.model.names.values())

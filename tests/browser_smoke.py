@@ -45,17 +45,17 @@ def verify(page, url, output, root):
         }""", arg=count)
 
     page.goto(url)
-    page.get_by_text("样本预览").first.wait_for()
-    check_thumbnails(4)
+    page.get_by_role("button", name="开始检测 · 10 张").wait_for()
+    button("模型评估", True)
+    button("模型对比")
+    page.get_by_text("双模型如何选框", exact=True).click()
     button("回放验证记录")
     page.get_by_text("已回放 20 张").wait_for()
-    assert "无候选 6 / 20" in page.locator("body").inner_text()
-    button("智能检测", True)
-    page.get_by_text("历史预测回放").first.wait_for()
-    button("融合溯源", True)
     page.get_by_text("从验证记录重建投票").wait_for()
-    button("零预测复核", True)
-    button("开始按队列复核")
+    button("数据管理", True)
+    button("未检出图片")
+    page.get_by_text("未检出 6 张", exact=False).first.wait_for()
+    button("开始复核无框图片")
     editor = page.frame_locator('iframe[title*=rail_editor]')
     el = editor.locator
     press = page.keyboard.press
@@ -107,7 +107,7 @@ def verify(page, url, output, root):
     press("Control+s")
     editor.get_by_text("已保存待复核", exact=False).first.wait_for()
     page.set_viewport_size({"width": 1920, "height": 1080})
-    button("数据集管理", True)
+    button("数据管理", True)
     check_thumbnails(12)
     with page.expect_download() as downloaded:
         button("导出已确认 YOLO")
@@ -118,7 +118,7 @@ def verify(page, url, output, root):
         sample, = review["samples"]
         assert sample["pred"] == [] and sample["run"]["replay"] and sample["added"] == 1
         assert len(z.read("labels/rv_000001.txt").split()) == 5
-    db, = (root/"demos").glob("*/rail.db")
+    db = root/"library/rail.db"
     conn = sqlite3.connect(db)
     try:
         data = [json.loads(r[0]) for r in conn.execute(
@@ -129,14 +129,15 @@ def verify(page, url, output, root):
         assert data[1]["state"] == "待复核"
     finally:
         conn.close()
-    button("恢复演示初始状态")
-    page.get_by_text("回放验证记录 · 20 张").first.wait_for()
-    assert not (root/"library").exists()
+    page.reload()
+    button("数据管理", True)
+    page.get_by_role("button",name="导出已确认 YOLO").first.wait_for()
+    assert not (root/"demos").exists()
     print("OK: replay, zero queue, explicit negative, undo/redo, draft, resize, auto-next,"
-          " second hint, history, reviewed ZIP, reset, user isolation")
+          " second hint, history, reviewed ZIP, reload, user isolation")
 
 
-def main(check=verify, demo=True):
+def main(check=verify):
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", default=sys.executable, help="项目环境的 Python")
     parser.add_argument("--out", type=Path, help="可选截图和本次验证导出目录")
@@ -150,8 +151,7 @@ def main(check=verify, demo=True):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        env = {**os.environ, "RV_START_DEMO": "1" if demo else "0", "RV_HOME": str(root/"library"),
-               "RV_DEMO_ROOT": str(root/"demos")}
+        env = {**os.environ, "RV_HOME": str(root/"library")}
         proc = subprocess.Popen([args.python, "-m", "streamlit", "run", "app.py",
             "--server.address", "127.0.0.1", "--server.port", str(port), "--server.headless", "true"],
             cwd=base, env=env)

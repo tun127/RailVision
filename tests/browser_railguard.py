@@ -9,7 +9,7 @@ import browser_smoke as runner
 def verify(page,url,output,root):
     page.set_default_timeout(65000)
     page.goto(url)
-    page.get_by_text("样本预览").first.wait_for()
+    page.get_by_role("button",name="开始检测 · 10 张").wait_for()
     side=page.locator('[data-testid=stSidebar]')
     def navigate(text):
         side.get_by_role("button",name=text).first.click()
@@ -25,6 +25,7 @@ def verify(page,url,output,root):
         return st,json.loads(boxes),json.loads(pred),json.loads(run)
     press=page.keyboard.press
     navigate("标注审核")
+    page.get_by_role("button",name="浏览全部图库").click()
     ready(1)
     el('#annotate').wait_for()
 
@@ -57,15 +58,10 @@ def verify(page,url,output,root):
     assert state(1)[0]=='已确认' and state(1)[1][0][0]==0 and state(1)[2]==r[2]
     assert el('#follow').is_checked()
     print('edge resize, undo, classes, Enter, raw predictions OK',flush=True)
-    navigate("智能检测")
-    page.get_by_text("RailGuard · 外部 YOLOv8s",exact=False).first.wait_for()
-    scope=page.locator('[data-testid=stSelectbox]').filter(has_text="处理范围")
-    scope.locator('[data-baseweb=select]').click()
-    page.get_by_role("option",name="所有未标注").click()
-    page.wait_for_timeout(400)
-    page.get_by_role("button",name="推理并审核本批").click()
+    navigate("批量检测")
+    page.get_by_role("button",name="开始检测 · 9 张").click()
     ready(2)
-    page.get_by_text("退出批次 · 本次预标注").wait_for()
+    page.get_by_role("button", name="查看全部图片 · 退出批次").first.wait_for()
     assert state(1)[0]=='已确认' and state(1)[1][0][0]==0
     assert all(state(i)[3].get('model')=='railguard_external_416.pt' for i in range(2,11))
     assert all(not state(i)[3] for i in range(11,21))
@@ -103,4 +99,4 @@ def verify(page,url,output,root):
 
 
 if __name__=='__main__':
-    runner.main(check=verify, demo=False)
+    runner.main(check=verify)

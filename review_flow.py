@@ -36,7 +36,10 @@ def apply_action(lib, context, event):
     r = lib.sample(context["sid"], sample_id)
     if r["rev"] != rev:
         raise ValueError("另一个窗口已保存这张图。本次未覆盖，请核对最新版本")
-    lib.update(r, boxes, confirm=action == "confirm", origins=event.get("origins"))
     dest = context["next"] if context["advance"] else None
+    # 已确认且未编辑时只切图，避免重复写入历史。
+    if action == "confirm" and r["state"] == "已确认" and boxes == r["boxes"]:
+        return dest or sample_id, f"#{sample_id} 已确认，无修改"
+    lib.update(r, boxes, confirm=action == "confirm", origins=event.get("origins"))
     note = "已确认" if action == "confirm" else "已保存待复核"
     return dest or sample_id, f"#{sample_id} {note}"

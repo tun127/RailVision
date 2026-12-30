@@ -38,7 +38,7 @@ def choices(names, demo=False):
 
 
 def can_annotate(row, names):
-    return (not row["human"] and row["state"] == "未标注"
+    return (not row["info"].get("manual") and not row["human"] and row["state"] == "未标注"
             and not row["boxes"] and row["info"]["width"] and available(names))
 
 
@@ -63,7 +63,7 @@ def annotate_one(lib, context, event, loader):
     if (event.get("id"), event.get("rev")) != (row["id"], row["rev"]) or row["rev"] != context["rev"]:
         raise ValueError("图片已变化，请核对后重试")
     if not can_annotate(row, lib.sets()[sid][1]):
-        raise ValueError("当前图片不可快速预标注，请在智能检测中核对模型和图片状态")
+        raise ValueError("当前图片不可快速预标注，请在批量检测中核对模型和图片状态")
     det = loader(str(RG.resolve()), RG.stat().st_mtime_ns)
     if det.sha not in DIGESTS:
         raise ValueError("RailGuard 权重版本不符")

@@ -77,9 +77,21 @@ class Library:
               human INTEGER, pred TEXT DEFAULT '[]', run TEXT DEFAULT '{}', rev INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, sample INTEGER,
               event TEXT, payload TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS latest_batch(sid INTEGER PRIMARY KEY, ids TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS projects(
+              id INTEGER PRIMARY KEY, sid INTEGER NOT NULL, name TEXT NOT NULL,
+              kind TEXT NOT NULL, ids TEXT NOT NULL, current_image INTEGER);
+            CREATE INDEX IF NOT EXISTS projects_by_set ON projects(sid, id);
             CREATE TABLE IF NOT EXISTS repairs(sample INTEGER PRIMARY KEY, added INTEGER NOT NULL);
         """
         )
+
+        # 旧版只记录最后一次检测的图片编号。首次打开时保留这批，不猜测更早的分组。
+        if self.db.execute("SELECT 1 FROM latest_batch LIMIT 1").fetchone():
+            with self.db:
+                self.db.execute("""INSERT INTO projects(sid,name,kind,ids)
+                    SELECT sid,'上次检测','ai',ids FROM latest_batch b
+                    WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.sid=b.sid AND p.kind='ai')""")
 
     def create(self, name, names):
         if (
@@ -97,13 +109,62 @@ class Library:
     def sets(self):
         return {r[0]: (r[1], json.loads(r[2])) for r in self.db.execute("SELECT * FROM sets")}
 
+    def _new_project(self, sid, name, kind, ids):
+        if not ids:
+            return None
+        default = "手动标注" if kind == "manual" else "AI 检测"
+        name = name.strip() or f"{default} · 图片 {ids[0]} 起"
+        return self.db.execute(
+            "INSERT INTO projects(sid,name,kind,ids) VALUES(?,?,?,?)",
+            (sid, name, kind, dump(ids)),
+        ).lastrowid
+
+    def projects(self, sid):
+        return [dict(row, ids=json.loads(row["ids"])) for row in self.db.execute(
+            "SELECT * FROM projects WHERE sid=? ORDER BY id DESC", (sid,))]
+
+    def rename_project(self, sid, project, name):
+        if not name.strip():
+            raise ValueError("请填写项目名")
+        with self.db:
+            self.db.execute("UPDATE projects SET name=? WHERE sid=? AND id=?",
+                            (name.strip(), sid, project))
+
+    def remember_position(self, sid, project, image):
+        with self.db:
+            self.db.execute("""UPDATE projects SET current_image=? WHERE sid=? AND id=?
+                               AND current_image IS NOT ?""", (image, sid, project, image))
+
+    def remember_batch(self, sid, completed, name=""):
+        ids = [r["id"] for r in completed if r["sid"] == sid]
+        with self.db:
+            return self._new_project(sid, name, "ai", ids)
+
+    def latest_batch(self, sid):
+        row = self.db.execute("SELECT ids FROM projects WHERE sid=? AND kind='ai' ORDER BY id DESC LIMIT 1",
+                              (sid,)).fetchone()
+        return json.loads(row[0]) if row else []
+
     def add(self, sid, items):
+        return len(self.add_ids(sid, items))
+
+    def add_ids(self, sid, items):
+        return self._import(sid, items)[0]
+
+    def add_manual(self, sid, items, name=""):
+        return self._import(sid, items, manual_name=name)
+
+    def _import(self, sid, items, manual_name=None):
+        # 使用本次 INSERT 的真实主键，避免混入旧图或另一窗口刚导入的图片。
         nc = len(self.sets()[sid][1])
-        count = 0
+        ids, readable = [], []
         with self.db:
             for source, raw, txt in items:
                 image = decode(raw)
                 f = features(raw, image)
+                if manual_name is not None:
+                    # 以图片记录区分来源，相同文件也可以作为独立副本进入不同项目。
+                    f["manual"] = True
                 ext = Path(source).suffix.lower()
                 if ext not in SUFFIX:
                     raise ValueError("图片后缀不支持")
@@ -111,7 +172,7 @@ class Library:
                 if not (self.root / asset).exists():
                     (self.root / asset).write_bytes(raw)
                 boxes, errors = parse(txt, nc)
-                self.db.execute(
+                cur = self.db.execute(
                     """INSERT INTO samples(sid,source,asset,info,original,boxes,errors,state,human)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                     (
@@ -126,8 +187,13 @@ class Library:
                         int(txt is not None),
                     ),
                 )
-                count += 1
-        return count
+                ids.append(cur.lastrowid)
+                if f["width"]:
+                    readable.append(cur.lastrowid)
+            project = None
+            if manual_name is not None:
+                project = self._new_project(sid, manual_name, "manual", readable)
+        return ids, project
 
     @staticmethod
     def _sample(row):
@@ -268,7 +334,7 @@ class Library:
                                                demo_only=demo, samples=manifest)))
             if demo:
                 z.writestr("演示验证图请勿回训.txt",
-                           "图片来自固定验证集，仅供演示标注流程。不要加入训练集或用修订标签替换评估基准。")
+                           "该包包含公开验证样例，请勿加入训练集或替换评估基准。")
             z.writestr("classes.txt", "\n".join(names))
             if not hard:
                 z.writestr(

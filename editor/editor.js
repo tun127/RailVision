@@ -208,10 +208,16 @@ function sync() {
   $("prev").disabled=busy || !data.hasPrev;
   $("next").disabled=busy || !data.hasNext;
   $("save").textContent=data.advance?"待复核并下一张":"保存待复核";
-  $("confirm").textContent=data.advance?"确认并下一张 →":"确认标注 ✓";
+  const reviewed=data.confirmed && JSON.stringify(boxes)===saved;
+  $("compare").textContent=$("overlays").hidden ?
+    ($("ghost").checked || $("reference").checked ? "对照中 ▾":"对照 ▾") : "收起对照 ▴";
+  $("confirm").disabled=busy || (reviewed && !data.advance);
+  $("confirm").textContent=reviewed ? (data.advance?"下一张 →":"已确认 ✓") :
+    (data.advance?"确认并下一张 →":"确认标注 ✓");
   $("hint").textContent=pending?"处理中，请稍候…":mode==="add"?"拖动绘制 · Esc 取消":
     preview && !used?"黄色虚线仅作提示 · 请核对全图":
-    $("reference").checked?"紫色参考框仅供比对":empty?"W 画框 · N 无目标 · Enter 确认":"Q/E 换框 · H 原图 · Enter 确认";
+    $("reference").checked?"紫色参考框仅供比对":reviewed?(data.advance?"已确认 · Enter 下一张":"已确认"):
+    empty?"W 画框 · N 无目标 · Enter 确认":"Q/E 换框 · H 原图 · Enter 确认";
   canvas.style.cursor=space?"grab":mode==="add"?"crosshair":"default";
   requestPaint();
 }
@@ -372,6 +378,7 @@ window.addEventListener("blur",()=>{
 
 function submit(action) {
   if(!image || pending || drag || $(action).disabled) return;
+  if(action==="confirm" && data.confirmed && JSON.stringify(boxes)===saved) action="next";
   if(action==="confirm" && !boxes.length && !$("emptyOK").checked) {
     $("hint").textContent="请先勾选“确认为无目标”";
     notice("空图需勾选“确认为无目标”",true);
@@ -433,6 +440,16 @@ for(const [id,fn] of Object.entries(tools)) $(id).onclick=e=>{
 };
 $("cls").onchange=()=>{setClass(+$("cls").value);focusCanvas();};
 $("target").onchange=()=>{choose(+$("target").value);follow();focusCanvas();};
+function setCompare(open) {
+  $("overlays").hidden=!open;
+  $("compare").setAttribute("aria-expanded", String(open));
+}
+$("compare").onclick=()=>{
+  setCompare($("overlays").hidden);
+  sync();
+  scheduleLayout();
+  focusCanvas();
+};
 $("ghost").onchange=$("reference").onchange=()=>{sync();focusCanvas();};
 $("preview").onchange=$("weak").onchange=()=>{sync();scheduleLayout();focusCanvas();};
 $("emptyOK").onchange=focusCanvas;
@@ -517,8 +534,10 @@ function loadImage(a) {
   $("suggestions").hidden=!data.hints.length;
   $("ghostLabel").hidden=$("restore").hidden=!a.pred.length;
   $("refLabel").hidden=!a.reference?.length;
+  $("compare").hidden=$("refLabel").hidden && $("ghostLabel").hidden;
+  if($("compare").hidden) setCompare(false);
   $("ghost").disabled=!a.ran;
-  if(!a.ran) $("ghost").checked=false;
+  if(!a.ran || !a.pred.length) $("ghost").checked=false;
   $("railClasses").hidden=!a.rail;
   $("cls").hidden=!!a.rail;
   const prevClass=$("cls").selectedOptions[0]?.text;
@@ -545,7 +564,7 @@ function loadImage(a) {
     origins:a.boxes.map(()=>null)}];
   redoStack=[];
   selected=boxes.length?0:-1;
-  mode="move";
+  mode=a.manual && !boxes.length ? "add" : "move";
   zoom=1;
   center=[.5,.5];
   sync();

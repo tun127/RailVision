@@ -22,14 +22,17 @@
     <button id="redo" title="重做 (Ctrl+Y)">重做</button>
   </div>
   <button id="annotate" hidden title="外部模型 · 416 px · 置信度 0.30 · 不覆盖已有框 (P)">P　RailGuard 预标注</button>
-  <button id="restore" title="用模型候选替换工作框，可以撤销">采用模型框</button>
-  <label class="ai" id="ghostLabel"><input type="checkbox" id="ghost">叠加预测</label>
   <div class="group" id="suggestions" hidden>
     <label class="ai" title="仅预览 · 不改动已保存的框"><input type="checkbox" id="preview">低分提示</label>
     <select id="weak" aria-label="选择低分提示" hidden></select>
     <button id="adopt" title="加入后可修改或撤销，确认后才可导出" hidden>加入草稿</button>
   </div>
-  <label id="refLabel" hidden><input type="checkbox" id="reference">样例参考</label>
+  <button id="compare" aria-expanded="false" aria-controls="overlays" title="查看预测框或样例参考" hidden>对照 ▾</button>
+  <div id="overlays" class="group" hidden>
+    <button id="restore" title="用模型候选替换工作框，可以撤销">采用模型框</button>
+    <label class="ai" id="ghostLabel"><input type="checkbox" id="ghost">叠加预测</label>
+    <label id="refLabel" hidden><input type="checkbox" id="reference">样例参考</label>
+  </div>
 </header>
 <div id="stage">
   <canvas id="board" tabindex="0" aria-label="标注画布，滚轮缩放，空格拖动平移"></canvas>

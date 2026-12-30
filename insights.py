@@ -15,9 +15,7 @@ from study import ROOT, METHODS, DUAL, load, sweep, point, recommend, breakdown
 def fusion_panel(rows,lib,names,draw,show,S,go_to):
     available={r["id"]:r for r in rows if len(r["run"].get("views",[]))==4}
     if not available:
-        st.info("请先在智能检测中选择双模型复核并运行一次。")
-        if st.button("去智能检测"):
-            go_to(2)
+        st.info("暂无双模型记录。需要时在「批量检测 → 模型与参数」中选择「双模型复核」，再开始检测。")
         return
     ids=list(available)
     a,b=st.columns([1,2])

@@ -1,29 +1,35 @@
 import base64
 import hashlib
-import uuid
-from triage import phase, mandatory, totals, review_label, select_cases
+from triage import phase, mandatory, review_label, select_cases
 import json
 import os
 import sqlite3
 from collections import Counter
 from pathlib import Path
 
-import cv2
-import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
-from detector import BASE, RAIL, Detector
+BASE = Path(__file__).resolve().parent
+DESKTOP = os.environ.get("RV_DESKTOP") == "1"
+st.set_page_config(
+    page_title="RailVision · 视觉工作台",
+    page_icon=str(BASE / "RailVision.ico") if DESKTOP else None,
+    layout="wide", initial_sidebar_state="expanded"
+)
+loading = None
+if DESKTOP and "workspace_started" not in st.session_state:
+    loading = st.empty()
+    loading.info("正在准备 RailVision 离线工作台，加载本机图库和标注工具…")
+
+import cv2
+from detector import RAIL, Detector
 from quality import DEFAULT, WEIGHTS, inspect, corners
 from review_flow import apply_action, neighbors
 import preannotation as ai
 from clues import suggestions
 from store import Library, STATES, files, class_names
 
-st.set_page_config(
-    page_title="RailVision · 视觉质检", layout="wide", initial_sidebar_state="expanded"
-)
 os.chdir(BASE)
 editor = components.declare_component("rail_editor", path=str(BASE / "editor"))
 st.markdown(
@@ -51,41 +57,30 @@ code{overflow-wrap:anywhere}
     unsafe_allow_html=True,
 )
 S = st.session_state
-pages = [
-    "数据总览",
-    "数据集管理",
-    "智能检测",
-    "标注审核",
-    "数据质检",
-    "困难样本",
-    "模型评估",
-    "系统设置",
-    "融合溯源",
-    "阈值与误差",
-    "消融与部署",
-    "零预测复核",
-]
-icons = [
-    "dashboard",
-    "folder_open",
-    "center_focus_strong",
-    "edit_square",
-    "fact_check",
-    "filter_alt",
-    "monitoring",
-    "tune",
-    "layers",
-    "query_stats",
-    "speed",
-    "assignment_late",
-]
+pages = {0: "批量检测", 3: "标注审核", 1: "数据管理", 6: "模型评估", 7: "系统设置"}
+icons = {0: "center_focus_strong", 3: "edit_square", 1: "folder_open", 6: "monitoring", 7: "tune"}
+sections = {
+    1: {1: "图库与导出", 4: "数据质检", 11: "未检出图片", 5: "困难样本"},
+    6: {6: "效果概览", 9: "误差分析", 10: "模型对比"},
+}
 for key, value in dict(page=0, focus=None, cfg=DEFAULT.copy(), weights=WEIGHTS.copy()).items():
     S.setdefault(key, value)
 
 
 def go_to(page, focus=None):
-    if page != 3:
+    # 从指定项目的图库或质检记录进入画布，前后切图仍限定在这个项目。
+    if page == 3 and S.page in sections[1] and focus is not None and not S.get("queue"):
+        scoped = S.get(f"export_scope_{sid}")
+        if scoped:
+            project = next((p for p in lib.projects(sid) if p["id"] == scoped), None)
+            if project and focus in project["ids"]:
+                S.queue = dict(sid=sid, ids=project["ids"], label=project_title(project), project=scoped)
+    if page == 1 and S.get("queue", {}).get("project"):
+        S.export_project = S.queue["project"]
+    if page != 3 or focus is None:
         S.pop("queue", None)
+    if page == 3 and focus is None:
+        S.focus = None
     S.page = page
     if focus is not None:
         S.focus = focus
@@ -167,10 +162,7 @@ def cards(items, n=4):
             st.caption(
                 f'{f["width"]} × {f["height"]}　·　{len(r["boxes"])} 框　·　{r["state"]}　{keys}'
             )
-            a, b = st.columns(2)
-            if a.button("检测", key=f"d{r['id']}", width="stretch"):
-                go_to(2, r["id"])
-            if b.button("审核", key=f"a{r['id']}", width="stretch"):
+            if st.button("查看标注", key=f"a{r['id']}", width="stretch", disabled=not preview):
                 go_to(3, r["id"])
 
 
@@ -180,12 +172,7 @@ def pick(items, skip_confirmed=False):
         st.stop()
     ids = {r["id"]: r for r in items}
     keys = list(ids)
-    # 首次演示从有额外候选框的真实案例开始，保留其它图片的顺序。
-    initial = (
-        1 if len(items) > 1 and items[1]["source"] == str(Path("sample/images/val_0001.jpg")) else 0
-    )
-    # 直接进审核从第一张开始；从检测或质检进入则保留选中的图。
-    idx = keys.index(S.focus) if S.focus in ids else (0 if S.page == 3 else initial)
+    idx = keys.index(S.focus) if S.focus in ids else 0
     a, b, c = st.columns([6, 1, 1], vertical_alignment="bottom")
     k = a.selectbox(
         "定位图片",
@@ -205,7 +192,9 @@ def pick(items, skip_confirmed=False):
     return ids[k]
 
 
-def summary():
+def statistics():
+    import plotly.graph_objects as go
+
     done = sum(r["state"] == STATES[3] for r in rows)
     values = [
         ("图片总数", len(rows)),
@@ -215,17 +204,6 @@ def summary():
     ]
     for col, (label, v) in zip(st.columns(4), values):
         col.metric(label, v)
-    if demo_mode:
-        fresh = sum(not r["rev"] and not r["run"] and r["state"] != "已确认" for r in rows)
-        action, note = st.columns([1, 3], vertical_alignment="center")
-        if action.button(f"回放验证记录 · {fresh} 张" if fresh else "没有待回放样例",
-                         disabled=not fresh, width="stretch"):
-            from replay import replay_plan
-            plan = replay_plan(rows, lib.root)
-            for row, pred, meta in plan:
-                lib.update(row, pred, run=meta)
-            flash(f"已回放 {len(plan)} 张历史预测。可前往融合溯源或零预测复核。")
-        note.caption("从本地读取四视图预测，融合阈值 0.30。保留已操作的图片和导入标签，回放不运行模型。")
     left, right = st.columns([1.5, 1])
     with left.container(border=True):
         st.subheader("类别分布 · 工作标注")
@@ -257,15 +235,9 @@ def summary():
         for state in STATES:
             value = sum(r["state"] == state for r in rows)
             st.progress(value / max(1, len(rows)), text=f"{state}　 {value} 张")
-    counts = totals(rows)
-    ratio = "暂无成功推理" if counts["ratio"] is None else f'{counts["ratio"]:.1%}'
-    st.info(f'无候选 {counts["zero"]} / {counts["success"]}（{ratio}）　·　强制复核 {counts["pending"]} 张　·　'
-            f'推理失败 {counts["failed"]} 张　·　已确认负样本 {counts["negatives"]} 张　·　已确认补标 {counts["added"]} 框')
-    st.subheader("样本预览")
-    cards(sorted(rows, key=lambda r: -len(r["boxes"]))[:4])
 
 
-def manage():
+def import_images():
     with st.expander("导入图片或 YOLO 目录", expanded=not rows):
         path = st.text_input("本机路径", placeholder=r"D:\datasets\rail 或单张图片路径")
         uploads = st.file_uploader(
@@ -276,7 +248,7 @@ def manage():
         st.caption(
             "优先读取本机路径。支持 images/train ↔ labels/train、train/images ↔ train/labels 及图片旁同名 TXT。重复导入将保留副本。"
         )
-        if st.button("导入当前数据集", type="primary", disabled=demo_mode):
+        if st.button("导入当前数据集", type="primary"):
             if path:
                 ns = class_names(path)
                 if ns and ns != names:
@@ -296,6 +268,39 @@ def manage():
                 )
             n = lib.add(sid, items)
             flash(f"已导入 {n} 张图片" if n else "没有找到支持的图片")
+
+
+def project_filter(records):
+    projects = {p["id"]: p for p in lib.projects(sid)}
+    selected = None
+    if projects:
+        options = [None, *projects]
+        key = f"export_scope_{sid}"
+        if "export_project" in S:
+            target = S.pop("export_project")
+            S[key] = target if target in options else None
+        selected = st.selectbox("项目范围", options,
+                                format_func=lambda k: project_title(projects[k]) if k else "全部图库",
+                                key=key)
+    scope_ids = set(projects[selected]["ids"]) if selected else None
+    return [r for r in records if r["id"] in scope_ids] if scope_ids is not None else records
+
+
+@st.cache_data(show_spinner=False)
+def example_digests():
+    return {hashlib.sha256(p.read_bytes()).hexdigest() for p in (BASE / "sample/images").iterdir()
+            if p.is_file()}
+
+
+def includes_examples(records):
+    digests = example_digests()
+    return any(r["info"]["sha"] in digests for r in records)
+
+
+def manage():
+    with st.expander("图库统计与类别分布"):
+        statistics()
+    import_images()
     a, b, c = st.columns([2, 1, 1])
     q = a.text_input("按文件名搜索")
     status = b.selectbox("审核状态", ["全部"] + STATES)
@@ -312,17 +317,19 @@ def manage():
     page = left.number_input(
         f"共 {len(view)} 张　·　页码（每页 12 张）", 1, max(1, (len(view) + 11) // 12)
     )
+    # 内置样例属于验证集，导出不能因为合并了工作区而混入训练集。
+    validation = includes_examples(ready)
     if ready:
         right.download_button(
             f"导出已确认 YOLO · {len(ready)} 张",
-            lib.export(ready, names, demo=demo_mode),
-            "rail_demo_val.zip" if demo_mode else "rail_train.zip",
+            lib.export(ready, names, demo=validation),
+            "rail_validation.zip" if validation else "rail_train.zip",
             type="primary",
         )
     else:
         right.caption("确认标注并消除阻断问题后可导出")
-    if demo_mode and ready:
-        st.caption("演示图片来自固定验证集。导出包保留 YOLO 标签并标为验证用途，请勿用于训练。")
+    if validation:
+        st.caption("所选图片含公开验证样例，整个导出包标为验证用途。训练时请单独选择自己的项目。")
     printable_rows = [r for r in ready if phase(r).startswith("成功")]
     if printable_rows:
         with st.expander("导出 A4 复核单 · 模型候选与人工确认对照"):
@@ -339,22 +346,19 @@ def manage():
     cards(view[(page - 1) * 12 : page * 12])
 
 
-def detect():
-    r = pick([x for x in rows if x["info"]["width"]])
-    left, right = st.columns([2.75, 1])
-    with right.container(border=True):
-        st.subheader("推理参数")
-        pair_paths, dual = ai.PAIR, ai.DUAL
-        choices = ai.choices(names, demo_mode)
+def model_settings():
+    with st.expander("模型与参数"):
+        dual = ai.DUAL
+        choices = ai.choices(names)
         model = st.selectbox(
             "本地权重", choices, format_func=lambda p: p if isinstance(p, str) else p.name,
-            key=f"model_{sid}_{demo_mode}",
+            key=f"model_{sid}",
         )
         if names == RAIL and ai.RG not in choices:
             st.caption("RailGuard 未安装或校验未通过，已回退到本地可用模型。")
         if model is None:
             st.info("请在 models 中放入可信 .pt 文件")
-            return
+            return None
         if model == dual:
             st.caption("YOLOv8s + YOLOv8n，各看原图和镜像。四次前向，分数为同类支持分的平均。")
         elif model == ai.RG:
@@ -380,115 +384,136 @@ def detect():
         )
         if model == dual:
             st.caption("0.30 减少候选框 · 0.20 找回更多目标。分数不是缺陷发生概率。")
-        if demo_mode:
-            nms, size = .5, 416
-            st.caption("固定输入 416 × 416　·　NMS IoU 0.50")
-        else:
-            nms = st.slider("NMS IoU", 0.05, 0.95, 0.50, 0.05)
-            size = st.select_slider("输入尺寸", [320, 416, 512, 640], value=512 if model != dual and model.name == "rail_s512.pt" else 416, key=f"size_{sid}_{model}")
-        scope = st.selectbox("处理范围", ["当前图片", "所有未标注", "全部可读图片"])
-        st.caption("调整后点击推理。已有人工作业或导入标签时，只更新预测。")
-        run_only = st.button("运行推理", type="primary", width="stretch")
-        review_after = st.button("推理并审核本批", width="stretch", help="完成后只显示本次推理成功的图片")
-        if run_only or review_after:
-            batch = (
-                [r] if scope == "当前图片" else [
-                    x for x in rows if x["info"]["width"]
-                    and (scope == "全部可读图片" or x["state"] == STATES[0])
-                ]
-            )
-            if not batch:
-                st.info("没有符合条件的图片，请调整处理范围。")
-                return
+        nms = st.slider("NMS IoU", 0.05, 0.95, 0.50, 0.05)
+        size = st.select_slider("输入尺寸", [320, 416, 512, 640],
+                                value=512 if model != dual and model.name == "rail_s512.pt" else 416,
+                                key=f"size_{sid}_{model}")
+    return model, conf, nms, size
+
+
+def run_batch(batch, settings):
+    model, conf, nms, size = settings
+    if model == ai.DUAL:
+        from consensus import Consensus
+        det = Consensus([load(str(p.resolve()), p.stat().st_mtime_ns) for p in ai.PAIR])
+    else:
+        det = load(str(model.resolve()), model.stat().st_mtime_ns)
+    if det.names != names:
+        raise ValueError("模型与当前数据集的类别不一致，请更换模型。")
+    if model == ai.RG and det.sha not in ai.DIGESTS:
+        raise ValueError("RailGuard 权重校验失败")
+    completed = []
+    boxes = 0
+    progress = st.progress(0, text="正在检测…")
+    for i, row in enumerate(batch, 1):
+        try:
+            image = lib.image(row)
             try:
-                if model == dual:
-                    from consensus import Consensus
-                    det = Consensus([load(str(p.resolve()), p.stat().st_mtime_ns) for p in pair_paths])
-                else:
-                    det = load(str(model.resolve()), model.stat().st_mtime_ns)
-            except Exception as exc:
-                for x in batch:
-                    lib.failure(x, exc, "双模型复核" if model == dual else model.name)
-                st.error(f"模型加载失败，已记录 {len(batch)} 张失败状态，请检查本地权重。")
-                return
-            if det.names != names:
-                st.error("类别字典不符。请在设置中按此模型新建数据集。")
-            else:
-                bar = st.progress(0)
-                failures = 0
-                completed = []
-                for i, x in enumerate(batch):
-                    try:
-                        pred, meta = ai.predict(det, lib.image(x), conf, nms, size)
-                    except Exception as exc:
-                        lib.failure(x, exc, "双模型复核" if model == dual else model.name)
-                        failures += 1
-                    else:
-                        lib.update(x, pred, run=meta)
-                        completed.append(x)
-                    bar.progress((i + 1) / len(batch))
-                msg = f"真实推理完成，共 {len(completed)} 张。失败 {failures} 张，已记录本次状态"
-                if review_after and completed:
-                    S.msg = f"已进入审核 · {len(completed)} 张" + (f"　推理失败 {failures} 张" if failures else "")
-                    start_queue(completed, "本次预标注")
-                flash(msg)
-        if st.button("进入标注审核", width="stretch"):
-            go_to(3, r["id"])
-    with left:
-        run = r["run"]
-        if run.get("failed"):
-            st.error("本次推理失败 · " + run["error"] + "，请核查模型后重试")
-        elif run.get("replay"):
-            st.info(f'历史预测回放 · 双模型 416 px　融合阈值 0.30　共 {len(r["pred"])} 个候选。'
-                    '本次未运行模型，点击右侧运行推理可实测。')
-        elif run:
-            for col, (k, v) in zip(
-                st.columns(3),
-                [
-                    ("目标数量", len(r["pred"])),
-                    ("网络耗时", f'{run["network_ms"]} ms'),
-                    ("调用总耗时", f'{run["ms"]} ms'),
-                ],
-            ):
-                col.metric(k, v)
-            st.caption(
-                f'最近一次结果 · {run["model"]}　{run["device"]}　Conf {run["conf"]}　IoU {run["iou"]}　{run["size"]} px'
-            )
+                pred, meta = ai.predict(det, image, conf, nms, size)
+            except RuntimeError:
+                if model != ai.RG or not det.device.startswith("cuda"):
+                    raise
+                # 不改变其他会话共享的模型。
+                det = Detector(ai.RG)
+                det.device = "cpu"
+                pred, meta = ai.predict(det, image, conf, nms, size)
+        except Exception as exc:
+            lib.failure(row, exc, ai.DUAL if model == ai.DUAL else model.name)
         else:
-            st.info("尚未推理，请在右侧选择权重与范围")
-        img = lib.image(r)
-        a, b = st.columns(2)
-        with a:
-            show(img, "原始图像")
-        with b:
-            show(draw(img, r["pred"], names), phase(r))
-        if mandatory(r):
-            st.warning("未检出候选，请人工检查全图。未确认前不会导出空标签。")
-        if run.get("views") and st.button("查看四视图投票"):
-            go_to(8,r["id"])
-        if r["pred"]:
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "类别": names[p[0]],
-                            "融合分数" if "views" in run else "置信度": round(p[5], 4),
-                            "分级": (
-                                "低"
-                                if p[5] < S.cfg["low"]
-                                else "高" if p[5] >= S.cfg["high"] else "中"
-                            ),
-                            "中心 x": round(p[1], 4),
-                            "中心 y": round(p[2], 4),
-                            "宽": round(p[3], 4),
-                            "高": round(p[4], 4),
-                        }
-                        for p in r["pred"]
-                    ]
-                ),
-                hide_index=True,
-                width="stretch",
-            )
+            lib.update(row, pred, run=meta)
+            completed.append(row)
+            boxes += len(pred)
+        progress.progress(i / len(batch), text=f"已检测 {i} / {len(batch)} 张 · {boxes} 个框")
+    return completed, boxes
+
+
+def project_title(p):
+    return f"#{p['id']}  {p['name']}"
+
+
+def project_upload(kind):
+    upload_key = f"{kind}_{sid}_{S.get('upload_version', 0)}"
+    name = st.text_input("项目名", placeholder="可选，留空自动命名", max_chars=60,
+                         key=f"name_{upload_key}")
+    st.markdown("""<style>
+    [data-testid="stFileUploaderDropzoneInstructions"] > div:last-child {display:none}
+    [data-testid="stFileUploaderDropzoneInstructions"]::after {content:"拖放图片到这里";font-size:15px}
+    [data-testid="stFileUploaderDropzone"] button {font-size:0}
+    [data-testid="stFileUploaderDropzone"] button::after {content:"选择图片";font-size:15px}
+    [data-testid="stFileUploaderDropzone"]:has(input[webkitdirectory]) button::after {content:"选择文件夹"}
+    [data-testid="stFileUploaderDropzone"]:has(input[webkitdirectory]) [data-testid="stFileUploaderDropzoneInstructions"]::after {content:"包含子文件夹中的图片"}
+    </style>""", unsafe_allow_html=True)
+    source_mode = st.radio("导入方式", ["多选图片", "整个文件夹"], horizontal=True,
+                           label_visibility="collapsed", key=f"kind_{upload_key}")
+    directory = source_mode == "整个文件夹"
+    uploads = st.file_uploader("选择图片文件夹" if directory else "选择多张图片",
+                               type=["jpg","jpeg","png","bmp","webp"],
+                               accept_multiple_files="directory" if directory else True,
+                               key=f"{upload_key}_{directory}", label_visibility="collapsed")
+    st.caption("项目和已保存的标注会保留在本机，下次从「标注审核」继续。")
+    return name, uploads, directory
+
+
+def import_uploads(uploads, manual_name=None):
+    items = ((u.name, u.getvalue(), None) for u in sorted(uploads, key=lambda u: u.name.casefold()))
+    if manual_name is None:
+        ids, project = lib.add_ids(sid, items), None
+    else:
+        ids, project = lib.add_manual(sid, items, manual_name)
+    S.upload_version = S.get("upload_version", 0) + 1
+    return [lib.sample(sid, k) for k in ids], project
+
+
+def detect():
+    st.caption("每次检测创建一个独立项目。模型自动画框后进入审核。想自己画框，请到「标注审核」导入。")
+    left, right = st.columns([1.6, 1])
+    with left.container(border=True):
+        name, uploads, directory = project_upload("ai")
+    with right.container(border=True):
+        selected = model_settings()
+        if not selected:
+            st.warning("没有可用的模型，请检查 models 文件夹。")
+            return
+        model = selected[0]
+        label = "RailGuard" if model == ai.RG else ai.DUAL if model == ai.DUAL else model.name
+        st.caption(f"{label} · {selected[3]} px · 阈值 {selected[1]:.2f}")
+        existing = [r for r in rows if r["state"] == STATES[0] and not r["human"]
+                    and r["info"]["width"] and not r["info"].get("manual")]
+        if uploads or directory:
+            source, count = "所选文件夹" if directory else "本次选择", len(uploads)
+        else:
+            samples_only = existing and all(Path(r["source"]).parent == Path("sample/images") for r in existing)
+            source, count = "内置样例" if samples_only else "未标注图片（不含手动项目）", len(existing)
+        st.markdown(f"**{source} · {count} 张**")
+        start = st.button(f"开始检测 · {count} 张", disabled=not count, type="primary", width="stretch")
+        if not count:
+            st.caption("请添加图片。最近的结果可在「标注审核」查看。")
+    if start:
+        batch = existing
+        if uploads:
+            batch, _ = import_uploads(uploads)
+        readable = [r for r in batch if r["info"]["width"]]
+        if not readable:
+            st.error("这批图片均无法读取，请在数据管理中检查文件。")
+            return
+        with st.spinner("正在加载本地模型并检测…"):
+            completed, boxes = run_batch(readable, selected)
+        if not completed:
+            st.error("本批没有检测成功的图片，请检查模型或文件后重试。")
+            return
+        failed = len(batch) - len(completed)
+        S.msg = f"已检测 {len(completed)} 张 · 共 {boxes} 个框"
+        if failed:
+            S.msg += f" · {failed} 张失败或损坏，详见数据质检"
+        project = lib.remember_batch(sid, completed, name)
+        open_project(project)
+    if not uploads and not directory and any(Path(r["source"]).parent == Path("sample/images") for r in rows):
+        from sample_preview import previews
+        st.markdown("**钢轨缺陷示例**　·　RailGuard 历史预测")
+        try:
+            previews(lib, rows)
+        except (OSError, ValueError, KeyError, IndexError):
+            st.caption("历史示例不可用，仍可在上方开始检测。")
 
 
 def demo_reference(r):
@@ -498,6 +523,8 @@ def demo_reference(r):
     name = Path(r["source"]).name
     example = BASE / "sample/images" / name
     label = BASE / "sample/reference" / (Path(name).stem + ".txt")
+    if not label.is_file():
+        label = BASE / "dataset/labels/val" / (Path(name).stem + ".txt")
     if names != RAIL or not example.is_file() or not label.is_file():
         return []
     if hashlib.sha256(example.read_bytes()).hexdigest() != r["info"]["sha"]:
@@ -556,58 +583,91 @@ def review_event():
 
 def review():
     items = [row for row in rows if row["info"]["width"]]
+    gallery = items
     queue = S.get("queue")
-    if queue and queue["sid"] == sid:
-        available = {r["id"]:r for r in items}
+    available = {r["id"]: r for r in gallery}
+    if queue and queue["sid"] != sid:
+        S.pop("queue")
+        queue = None
+        S.focus = None
+    if not queue and S.focus not in available:
+        project_home(gallery)
+        return
+    if queue:
         items = [available[i] for i in queue["ids"] if i in available]
-        if st.button("退出批次 · " + queue["label"]):
-            S.pop("queue")
+        back, all_images = st.columns([1, 3])
+        if back.button("← 返回项目", width="stretch"):
             go_to(3)
+        if all_images.button("查看全部图片 · 退出批次"):
+            S.pop("queue")
+            go_to(3, S.focus)
     chosen = pick(items, S.get("review_skip", S.get("skip_done", False)))
     pos = next(i for i, item in enumerate(items) if item["id"] == chosen["id"])
     r = lib.sample(sid, chosen["id"])
+    project_id = queue.get("project") if queue else None
+    if project_id:
+        lib.remember_position(sid, project_id, r["id"])
+    manual = bool(r["info"].get("manual"))
     hints = suggestions(r, len(names))
     # 质检只对当前图运行，前面的图片仅用来计算重复提示。
-    inspect([x for x in rows if x["id"] < r["id"]] + [r], S.cfg, S.weights, only_id=r["id"])
+    inspect([x for x in (items if project_id else rows) if x["id"] < r["id"]] + [r], S.cfg, S.weights, only_id=r["id"])
     left, right = st.columns([3.4, 1.1])
     with right.container(border=True):
         count = sum(row["state"] == "已确认" for row in items)
-        st.markdown(f'**复核进度　{pos + 1} / {len(items)}**')
-        if count == len(items):
-            st.success("本批已全部确认" if queue else "本数据集已全部确认")
+        label = queue["label"] if queue else "全部图片"
+        if project_id:
+            st.text(label)
+            label = "手动标注" if manual else "AI 检测"
+        st.markdown(f"**{label}　{pos + 1} / {len(items)}**")
+        if queue and len(items) == 1:
+            st.caption("这批只有一张。点击上方「查看全部图片」可浏览图库。")
         st.progress(count / len(items), text=f"已确认 {count} 张　·　还剩 {len(items)-count} 张")
-        advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
-        skip = st.toggle("跳过已确认图片", value=S.get("skip_done", False), key="review_skip")
+        if count == len(items):
+            st.success("本批已全部确认" if queue else "图库已全部确认")
+            remaining = [x for x in gallery if x["state"] != "已确认"]
+            if not project_id and remaining and st.button(f"继续审核图库 · {len(remaining)} 张", width="stretch", type="primary"):
+                start_queue(remaining, "其余待审核")
+            if st.button("查看并导出已确认图片", width="stretch"):
+                go_to(1)
+        with st.expander("切图设置"):
+            advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
+            skip = st.toggle("跳过已确认图片", value=S.get("skip_done", False), key="review_skip")
         S.advance, S.skip_done = advance, skip
         prev, nxt = neighbors(items, pos, skip)
-        if not nxt:
-            st.caption("后面没有待确认图片，保存后留在本图。" if skip else "已到最后一张，保存后留在本图。")
         pending = next((row for row in items if row["state"] != "已确认"), None)
-        if pending and pending["id"] != r["id"] and st.button("定位首张未确认", width="stretch"):
-            go_to(3, pending["id"])
+        if not nxt and pending:
+            st.caption("后面没有待确认图片。" if skip else "这是最后一张。")
+        if pending and pending["id"] != r["id"] and (not nxt or r["state"] == "已确认"):
+            if st.button("回到首张未确认图片", width="stretch"):
+                go_to(3, pending["id"])
         model_name = r["run"].get("model", "")
         if r["run"].get("sha256") in ai.DIGESTS:
             model_name = "RailGuard · 外部模型"
-        if model_name:
-            st.caption(model_name)
-        st.caption(f'{r["state"]} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
+        if manual and not r["boxes"] and r["state"] != "已确认":
+            st.info("选择类别，直接拖动画框。按 W 继续画框，按 Enter 确认。")
+        elif ai.can_annotate(r, names):
+            st.info("按 P 自动找框，或点「画框」手动标注。")
+        elif r["state"] != "已确认" and r["boxes"]:
+            st.caption("拖动框调整位置，拖动边角调整大小。核对后按 Enter 确认。")
         if mandatory(r):
-            st.warning("零预测 · 请检查全图后补框或确认无目标")
+            st.warning("未检出目标，请检查全图后补框或确认无目标")
             if hints:
                 st.caption(f'可查看 {len(hints)} 个低分提示，分数范围为 0.20 ≤ 分数 < '
                            f'{r["run"]["conf"]:.2f}。加入草稿后仍需人工确认。')
-        origin = "历史预测回放 · " if r["run"].get("replay") else ""
-        st.caption(f"{origin}{phase(r)} · {review_label(r)}")
+        if r["run"].get("replay"):
+            st.caption("历史预测回放")
+        elif r["run"].get("failed"):
+            st.warning("检测失败，请返回批量检测重试。")
         if r["errors"] and r["original"] is not None:
             st.warning("源文件有非法行，请对照原文补齐有效框再保存。")
             st.code(r["original"])
         for tag, detail in r["issues"][:6]:
             st.caption(f"• {tag}　{detail}")
-        if not r["issues"]:
-            st.success("当前记录未发现异常")
         with st.expander("操作与快捷键"):
+            if not manual:
+                st.markdown("点 **对照** 查看预测或样例参考。未标注图可按 **P** 预标注。")
             st.markdown(
-                "**P** 未标注图用 RailGuard 预标注　**N** 空图勾选无目标  \n"
+                "**N** 空图勾选无目标  \n"
                 "**W** 画框　**V** 选择　**Delete** 删除  \n"
                 "**滚轮** 缩放　**空格拖动** 平移  \n"
                 "**F** 放大选中框　**0** 全图  \n"
@@ -619,17 +679,30 @@ def review():
                 "**Ctrl+S** 保存待复核  \n"
                 "拖动边中点可单向缩放。勾选跟随聚焦后，切图或换框会自动放大目标。草稿只在当前标签页暂存，请及时保存。"
             )
-        if st.button("返回智能检测", width="stretch"):
-            go_to(2, r["id"])
-        with st.expander("原始标签与版本历史"):
-            st.text(Path(r["source"]).name if demo_mode else r["source"])
+        if manual:
+            st.caption("草稿仅在本窗口暂存。按 Ctrl+S 可保存待复核。")
+        elif st.button("检测下一批", width="stretch"):
+            go_to(0)
+        with st.expander("标注版本历史" if manual else "预测信息与版本历史"):
+            if model_name:
+                st.caption(model_name)
+            if "ms" in r["run"] and not r["run"].get("replay"):
+                st.caption(f'本次检测 {r["run"]["ms"]} ms')
+            if r["pred"]:
+                import pandas as pd
+                st.dataframe(pd.DataFrame([{"类别": names[b[0]], "分数": round(b[5], 3)}
+                                           for b in r["pred"]]), hide_index=True, width="stretch")
+            if manual:
+                st.caption(f'手动标注 · 版本 {r["rev"]}')
+            else:
+                st.caption(f'{phase(r)} · {review_label(r)} · 版本 {r["rev"]} · 预测 {len(r["pred"])} 个')
+            st.text(r["source"])
             st.code(r["original"] if r["original"] is not None else "无源标签")
             if st.checkbox("读取完整历史", key=f'history_{r["id"]}'):
                 st.json(lib.history(r), expanded=False)
     with left:
-        # 延用原工作区的草稿键。独立试用库用路径摘要隔离，避免串用同图草稿。
-        scope = Path(S.demo_root).name if demo_mode else "local"
-        if not demo_mode and lib.root.resolve() != (BASE / "runtime/library").resolve():
+        scope = "local"
+        if lib.root.resolve() != (BASE / "runtime/library").resolve():
             scope = hashlib.sha256(str(lib.root.resolve()).encode()).hexdigest()[:20]
         S.review_context = dict(
             sid=sid, id=r["id"], rev=r["rev"], root=str(lib.root.resolve()),
@@ -639,11 +712,11 @@ def review():
             img=canvas_image(str(lib.root.resolve() / r["asset"]), r["info"]["sha"]),
             names=names, boxes=r["boxes"], pred=r["pred"], id=r["id"], rev=r["rev"],
             sid=sid, sha=r["info"]["sha"], ack=S.get("review_ack"),
-            quick=bool(ai.can_annotate(r, names)), rail=names == RAIL,
+            manual=manual, quick=bool(ai.can_annotate(r, names)), rail=names == RAIL, confirmed=r["state"] == "已确认",
             hints=hints, inQueue=bool(queue and queue["sid"] == sid),
             hasPrev=prev is not None, hasNext=nxt is not None,
             scope=scope, ran=phase(r).startswith("成功"), advance=bool(advance and nxt is not None),
-            reference=demo_reference(r), key="review_editor", on_change=review_event,
+            reference=[] if manual else demo_reference(r), key="review_editor", on_change=review_event,
             default=None,
         )
 
@@ -651,7 +724,7 @@ def review():
 def check(hard=False):
     tags = sorted({i[0] for r in rows for i in r["issues"]})
     st.caption(
-        "启发式排序 · 零预测待复核和证据不足的图片优先，其余按分数排序。每类因素最多计一次，缺少模型证据不代表风险低。"
+        "启发式排序 · 未检出目标待复核和证据不足的图片优先，其余按分数排序。每类因素最多计一次，缺少模型证据不代表风险低。"
         if hard
         else "导入和保存时自动检查。模型建议仅供参考，明确的空标签按负样本处理。"
     )
@@ -686,16 +759,17 @@ def check(hard=False):
                     **base,
                     "评分": r["score"],
                     "贡献": " / ".join(f"{k} +{v}" for k, v in r["reasons"].items()),
-                    "来源": Path(r["source"]).name if demo_mode else r["source"],
+                    "来源": r["source"],
                 }
             )
         else:
             for tag, note in r["issues"] or [["通过", ""]]:
                 if not choice or tag in choice:
-                    line.append({**base, "问题": tag, "说明": note, "来源": Path(r["source"]).name if demo_mode else r["source"]})
+                    line.append({**base, "问题": tag, "说明": note, "来源": r["source"]})
     if not line:
         st.info("当前筛选没有记录")
         return
+    import pandas as pd
     table = pd.DataFrame(line)
     a, b = st.columns([2, 1])
     with a:
@@ -713,13 +787,13 @@ def check(hard=False):
                 start_queue(records,"困难样本")
             st.download_button(
                 "导出困难样本及标签 ZIP",
-                lib.export(records, names, True, demo=demo_mode),
+                lib.export(records, names, True, demo=includes_examples(records)),
                 "review_only.zip",
                 type="primary",
             )
     with b.container(border=True):
         r = st.selectbox("按编号查看原图", records, format_func=title)
-        st.caption(Path(r["source"]).name if demo_mode else r["source"])
+        st.caption(r["source"])
         img = lib.image(r)
         if img is not None:
             overlay = st.checkbox("显示工作框", value=True)
@@ -823,28 +897,109 @@ def evaluation():
     panel(show, draw)
 
 
-def start_queue(records,label):
+def compare_models():
+    from insights import experiments, fusion_panel
+    with st.expander("双模型如何选框", expanded=S.pop("show_comparison", False)):
+        st.caption("两个模型分别看原图和镜像，共四次预测。选择一个框，可以查看它得到了哪些预测的支持。")
+        if names == RAIL:
+            examples = [r for r in rows if Path(r["source"]).parent == Path("sample/images")
+                        and not r["run"] and not r["rev"]]
+            if examples and st.button(f"回放验证记录 · {len(examples)} 张"):
+                from replay import replay_plan
+                plan = replay_plan(examples, lib.root)
+                for row, pred, meta in plan:
+                    lib.update(row, pred, run=meta)
+                S.show_comparison = True
+                flash(f"已回放 {len(plan)} 张公开样例，未运行模型。")
+        fusion_panel(rows, lib, names, draw, show, S, go_to)
+    experiments()
+
+
+def start_queue(records, label):
     ids = [r["id"] for r in records if r["info"]["width"]]
-    if ids:
-        S.queue = dict(sid=sid, ids=ids, label=label)
-        S.review_skip = False
-        S.skip_done = False
-        go_to(3,ids[0])
-    st.warning("没有可读图片")
+    if not ids:
+        st.warning("没有可读图片")
+        return
+    S.queue = dict(sid=sid, ids=ids, label=label)
+    S.review_skip = False
+    S.skip_done = False
+    go_to(3, ids[0])
+
+
+def open_project(project_id):
+    project = next((p for p in lib.projects(sid) if p["id"] == project_id), None)
+    if not project:
+        raise ValueError("没有找到此项目，请重新选择。")
+    index = {r["id"]: r for r in lib.review_index(sid) if r["info"]["width"]}
+    ids = [k for k in project["ids"] if k in index]
+    if not ids:
+        raise ValueError("项目内没有可读图片。")
+    S.queue = dict(sid=sid, ids=ids, label=project_title(project), project=project_id)
+    S.review_skip = S.skip_done = False
+    current = project["current_image"]
+    if current not in ids:
+        current = next((k for k in ids if index[k]["state"] != "已确认"), ids[0])
+    go_to(3, current)
+
+
+def project_home(gallery):
+    left, right = st.columns([1, 1.12])
+    with left.container(border=True):
+        st.subheader("新建手动标注项目")
+        st.caption("从空白画布开始，自己画框。此项目不会运行 AI。")
+        name, uploads, _ = project_upload("manual")
+        if st.button(f"开始手动标注 · {len(uploads)} 张", type="primary", disabled=not uploads, width="stretch"):
+            records, project = import_uploads(uploads, manual_name=name)
+            if project:
+                broken = sum(not r["info"]["width"] for r in records)
+                if broken:
+                    S.msg = f"已跳过 {broken} 张损坏图片，详见数据质检"
+                open_project(project)
+            else:
+                st.error("没有可读的图片，请重新选择。")
+    with right.container(border=True):
+        st.subheader("我的项目")
+        projects = lib.projects(sid)
+        index = {r["id"]: r for r in gallery}
+        if not projects:
+            st.caption("还没有项目。可以在左侧导入图片自己画框，也可以先去批量检测，让 AI 预标注。")
+            if st.button("去批量检测", width="stretch"):
+                go_to(0)
+        if len(projects) > 5:
+            query = st.text_input("搜索项目名")
+            projects = [p for p in projects if query.casefold() in p["name"].casefold()]
+        for p in projects:
+            ids = [k for k in p["ids"] if k in index]
+            if not ids:
+                continue
+            n = sum(index[k]["state"] == "已确认" for k in ids)
+            kind = "手动标注" if p["kind"] == "manual" else "AI 检测"
+            pos = ids.index(p["current_image"]) + 1 if p["current_image"] in ids else 1
+            if st.button(project_title(p), key=f"open_project_{p['id']}", width="stretch"):
+                open_project(p["id"])
+            st.caption(f"{kind}　·　已确认 {n}/{len(ids)} 张　·　上次在第 {pos} 张")
+        if projects:
+            with st.expander("修改项目名"):
+                p = st.selectbox("选择项目", projects, format_func=project_title)
+                new_name = st.text_input("新项目名", p["name"], max_chars=60, key=f"rename_{p['id']}")
+                if st.button("保存项目名", disabled=not new_name.strip()):
+                    lib.rename_project(sid, p["id"], new_name)
+                    flash("已保存项目名")
+        if gallery and st.button("浏览全部图库", width="stretch"):
+            go_to(3, gallery[0]["id"])
 
 
 def zero_page():
-    info = totals(rows)
-    queue = [r for r in rows if mandatory(r)]
-    st.caption("无候选比例按成功推理计算。确认过的负样本不会因再次推理而重新入队。补标统计按零预测后的净新增框计。")
-    rate = "—" if info["ratio"] is None else f'{info["ratio"]:.1%}'
-    for col,(k,v) in zip(st.columns(5),[("零预测比例",rate),("待强制复核",len(queue)),
-            ("确认负样本",info["negatives"]),("确认补标框",info["added"]),("推理失败",info["failed"])]):
-        col.metric(k,v)
-    if queue and st.button("开始按队列复核",type="primary"):
-        start_queue(queue,"零预测")
-    status = st.radio("状态",["待强制复核","推理失败","尚未推理","全部"],horizontal=True)
-    shown = [r for r in rows if status=="全部" or phase(r)==status or (status=="待强制复核" and mandatory(r))]
+    import pandas as pd
+
+    empty = [r for r in rows if phase(r) == "成功无框"]
+    queue = [r for r in empty if mandatory(r)]
+    st.caption("这里只列出模型成功运行但没有画框的图片。请检查是否漏检，确实没有缺陷再确认无目标。")
+    st.markdown(f"**未检出 {len(empty)} 张　·　待检查 {len(queue)} 张　·　已确认 {len(empty)-len(queue)} 张**")
+    if queue and st.button(f"开始复核无框图片 · {len(queue)} 张",type="primary"):
+        start_queue(queue, "未检出图片")
+    status = st.radio("状态",["待检查","已确认","全部"], horizontal=True)
+    shown = [r for r in empty if status == "全部" or (status == "待检查") == mandatory(r)]
     if not shown:
         st.info("当前筛选没有记录")
         return
@@ -862,24 +1017,9 @@ def zero_page():
             go_to(3,r["id"])
 
 
-def open_workspace(demo):
-    if demo:
-        S.demo_root = str(Path(os.getenv("RV_DEMO_ROOT", BASE / "runtime/demos")) / uuid.uuid4().hex)
-    else:
-        S.pop("demo_root", None)
-    for key in ("queue","dataset","newset","review_context","review_ack","msg","review_editor","last_action"):
-        S.pop(key,None)
-    S.page, S.focus = 0, None
-    S.cfg, S.weights = DEFAULT.copy(), WEIGHTS.copy()
-
-
-if "workspace_started" not in S:
-    S.workspace_started = True
-    if os.environ.get("RV_START_DEMO") == "1" or st.query_params.get("demo") == "1":
-        open_workspace(True)
-demo_mode = bool(S.get("demo_root"))
-lib = Library(Path(S.get("demo_root") or os.environ.get("RV_HOME", "runtime/library")))
-if demo_mode:
+S.workspace_started = True
+lib = Library(Path(os.environ.get("RV_HOME", "runtime/library")))
+if DESKTOP:
     st.markdown("""<style>
     [data-testid="stSidebar"] button{height:36px}
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.28rem}
@@ -894,6 +1034,8 @@ if not lib.sets():
     demo = lib.create("钢轨表面缺陷 · RSD", RAIL)
     lib.add(demo, files("sample"))
 sets = lib.sets()
+if loading is not None:
+    loading.empty()
 if "newset" in S:
     S.dataset = S.pop("newset")
 with st.sidebar:
@@ -903,43 +1045,50 @@ with st.sidebar:
     <div>Rail<span>Vision</span></div></div>""",
         unsafe_allow_html=True,
     )
-    if demo_mode:
-        st.caption("演示副本 · 仅含公开样例")
-        st.button("恢复演示初始状态",on_click=open_workspace,args=(True,),width="stretch")
-        st.button("退出演示",on_click=open_workspace,args=(False,),width="stretch")
+    if len(sets) > 1:
+        sid = st.selectbox("当前数据集", list(sets), format_func=lambda x: sets[x][0], key="dataset")
     else:
-        st.button("进入演示模式",on_click=open_workspace,args=(True,),width="stretch")
-    sid = st.selectbox("当前数据集", list(sets), format_func=lambda x: sets[x][0], key="dataset")
+        sid = next(iter(sets))
     names = sets[sid][1]
     st.divider()
-    for i in ([0,2,8,3,11,4,5,1,9,10,6] if demo_mode else [0,1,2,8,3,11,4,5,6,9,10,7]):
+    order = [0, 3, 1, 6, 7]
+    main = next((key for key, tabs in sections.items() if S.page in tabs), S.page)
+    for i in order:
+        if i == 7:
+            st.divider()
         name = pages[i]
         if st.button(
             name,
             icon=f":material/{icons[i]}:",
-            type="primary" if S.page == i else "secondary",
+            type="primary" if main == i else "secondary",
             width="stretch",
         ):
             go_to(i)
-    st.divider()
-    st.caption("●　本地工作区　 /　 SQLite")
-    st.caption(f"共 {len(names)} 类　·　RailVision 1.4")
+    st.caption(f"离线运行　·　{len(names)} 个类别")
 try:
     rows = lib.review_index(sid) if S.page == 3 else lib.rows(sid)
-    if S.page in (0, 1, 4, 5):
-        inspect(rows, S.cfg, S.weights)
     if S.page == 3:
         st.markdown(
             '<style>.block-container{padding:2.45rem 2.5rem 0.6rem}'
             '.rv-review{padding-bottom:6px}'
             '[data-testid="stMain"] [data-testid="stVerticalBlock"]{gap:0.54rem}'
             '.rv-review{display:flex;align-items:center;gap:15px;font-size:21px;font-weight:650}'
-            '</style><div class="rv-review">标注审核 <span class="rv-k">REVIEW　/　04</span></div>',
+            '</style><div class="rv-review">标注审核 <span class="rv-k">REVIEW　/　02</span></div>',
             unsafe_allow_html=True,
         )
     else:
-        st.markdown(f'<div class="rv-k">RAILVISION　 /　 {S.page+1:02d}</div>', unsafe_allow_html=True)
-        st.title(pages[S.page])
+        st.markdown(f'<div class="rv-k">RAILVISION　 /　 {order.index(main)+1:02d}</div>', unsafe_allow_html=True)
+        st.title(pages[main])
+        if main in sections:
+            tabs = sections[main]
+            for col, (dest, label) in zip(st.columns(len(tabs)), tabs.items()):
+                if col.button(label, key=f"sub_{dest}", width="stretch",
+                              type="primary" if dest == S.page else "secondary"):
+                    go_to(dest)
+    if main == 1:
+        rows = project_filter(rows)
+        if S.page != 11:
+            inspect(rows, S.cfg, S.weights)
     if "msg" in S:
         message = S.pop("msg")
         if S.page == 3:
@@ -948,10 +1097,10 @@ try:
             st.warning(message)
         else:
             st.success(message)
-    from insights import fusion_panel, sensitivity, experiments
-    [summary, manage, detect, review, check, lambda: check(True), evaluation, settings,
-     lambda: fusion_panel(rows,lib,names,draw,show,S,go_to),
-     lambda: sensitivity(draw,show), experiments, zero_page][S.page]()
+    if S.page == 9:
+        from insights import sensitivity
+    {0: detect, 1: manage, 3: review, 4: check, 5: lambda: check(True), 6: evaluation,
+     7: settings, 9: lambda: sensitivity(draw, show), 10: compare_models, 11: zero_page}[S.page]()
 except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError) as e:
     st.error(f"操作未完成，请检查输入与文件权限。{e}")
 finally:

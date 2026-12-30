@@ -176,7 +176,7 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
         # 模型自己的候选不能当真值。空标签只提示冲突，绝不自动改写。
         status = phase(r)
         if mandatory(r):
-            flag("零预测待复核", "请补框或明确确认无目标")
+            flag("未检出目标待复核", "请补框或明确确认无目标")
         if status == "推理失败":
             flag("推理失败", r["run"]["error"])
         trace = r["run"].get("trace")
@@ -188,7 +188,7 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
             trace = [x for x in explain(views, nc) if x["box"][5] >= r["run"]["conf"]]
         evidence = {t for x in trace or [] for t in x["flags"]}
         for t in sorted(evidence - {"多模型一致"}):
-            flag(t, "可在融合溯源页查看投票")
+            flag(t, "可在「模型评估 → 模型对比 → 双模型如何选框」查看")
         if r["human"] and status.startswith("成功") and not r["errors"]:
             used, taken = set(), set()
             for i, j, v in audit_pairs(pred, boxes):

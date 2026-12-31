@@ -25,6 +25,8 @@ if DESKTOP and "workspace_started" not in st.session_state:
 import cv2
 from detector import RAIL, Detector
 from quality import DEFAULT, WEIGHTS, inspect, corners
+import workbench as wb
+from data_engine import TEMPLATES
 from review_flow import apply_action, neighbors
 import preannotation as ai
 from clues import suggestions
@@ -60,6 +62,7 @@ S = st.session_state
 pages = {0: "批量检测", 3: "标注审核", 1: "数据管理", 6: "模型评估", 7: "系统设置"}
 icons = {0: "center_focus_strong", 3: "edit_square", 1: "folder_open", 6: "monitoring", 7: "tune"}
 sections = {
+    0: {0:"离线预标注",12:"视频与设备"},
     1: {1: "图库与导出", 4: "数据质检", 11: "未检出图片", 5: "困难样本"},
     6: {6: "效果概览", 9: "误差分析", 10: "模型对比"},
 }
@@ -94,7 +97,7 @@ def flash(msg):
 
 @st.cache_resource(max_entries=2, show_spinner=False)
 def load(path, mtime):
-    return Detector(path)
+    return Detector(path,multitask=True)
 
 
 def title(r):
@@ -249,6 +252,11 @@ def import_images():
             "优先读取本机路径。支持 images/train ↔ labels/train、train/images ↔ train/labels 及图片旁同名 TXT。重复导入将保留副本。"
         )
         if st.button("导入当前数据集", type="primary"):
+            if not path:
+                keys = [(Path(u.name).stem.casefold(),u.name.lower().endswith(".txt")) for u in uploads]
+                unique = set(keys)
+                if len(keys)!=len(unique) or any((k,False) not in unique for k,t in keys if t):
+                    raise ValueError("同名图片、重复标签或缺少配对图片，请核对文件名")
             if path:
                 ns = class_names(path)
                 if ns and ns != names:
@@ -257,12 +265,12 @@ def import_images():
                 items = files(path)
             else:
                 labels = {
-                    Path(u.name).stem: u.getvalue().decode("utf-8-sig", errors="replace")
+                    Path(u.name).stem.casefold(): u.getvalue().decode("utf-8-sig", errors="replace")
                     for u in uploads
                     if u.name.lower().endswith(".txt")
                 }
                 items = (
-                    (u.name, u.getvalue(), labels.get(Path(u.name).stem))
+                    (u.name, u.getvalue(), labels.get(Path(u.name).stem.casefold()))
                     for u in uploads
                     if not u.name.lower().endswith(".txt")
                 )
@@ -301,6 +309,8 @@ def manage():
     with st.expander("图库统计与类别分布"):
         statistics()
     import_images()
+    wb.ingest(lib,sid,names,open_project)
+    wb.dataset_panel(lib,sid,rows,names,includes_examples,S.cfg["near"])
     a, b, c = st.columns([2, 1, 1])
     q = a.text_input("按文件名搜索")
     status = b.selectbox("审核状态", ["全部"] + STATES)
@@ -319,7 +329,9 @@ def manage():
     )
     # 内置样例属于验证集，导出不能因为合并了工作区而混入训练集。
     validation = includes_examples(ready)
-    if ready:
+    if len(ready)>200:
+        right.caption("大批次请用版本归档或缩小筛选范围")
+    elif ready and not any(m.get("classify") for r in ready for m in r["info"].get("shapes",[])):
         right.download_button(
             f"导出已确认 YOLO · {len(ready)} 张",
             lib.export(ready, names, demo=validation),
@@ -350,6 +362,9 @@ def model_settings():
     with st.expander("模型与参数"):
         dual = ai.DUAL
         choices = ai.choices(names)
+        if names!=RAIL:
+            choices = [p for p in choices if not p.name.startswith("rail_") and
+                       (p.name not in ("yolov8n.pt","yolov8s.pt") or len(names)==80)]
         model = st.selectbox(
             "本地权重", choices, format_func=lambda p: p if isinstance(p, str) else p.name,
             key=f"model_{sid}",
@@ -388,16 +403,25 @@ def model_settings():
         size = st.select_slider("输入尺寸", [320, 416, 512, 640],
                                 value=512 if model != dual and model.name == "rail_s512.pt" else 416,
                                 key=f"size_{sid}_{model}")
-    return model, conf, nms, size
+        tile = st.selectbox("大图切片（仅单检测模型）",[0,512,768,1024],format_func=lambda v:f"{v} px" if v else "关闭")
+        cpu = st.checkbox("使用 CPU",disabled=model==dual)
+    return model, conf, nms, size, tile, cpu
 
 
 def run_batch(batch, settings):
-    model, conf, nms, size = settings
+    from inference import run
+    model, conf, nms, size, tile, cpu = settings
+    rules = lib.profile(sid).get("limits",{})
     if model == ai.DUAL:
         from consensus import Consensus
         det = Consensus([load(str(p.resolve()), p.stat().st_mtime_ns) for p in ai.PAIR])
     else:
         det = load(str(model.resolve()), model.stat().st_mtime_ns)
+    if cpu and model!=ai.DUAL:
+        det = Detector(model,multitask=True)
+        det.device = "cpu"
+    if tile and (model==ai.DUAL or det.model.task!="detect"):
+        raise ValueError("切片只支持单模型检测")
     if det.names != names:
         raise ValueError("模型与当前数据集的类别不一致，请更换模型。")
     if model == ai.RG and det.sha not in ai.DIGESTS:
@@ -409,14 +433,14 @@ def run_batch(batch, settings):
         try:
             image = lib.image(row)
             try:
-                pred, meta = ai.predict(det, image, conf, nms, size)
+                pred, meta = run(det,image,conf,nms,size,rules,tile)
             except RuntimeError:
                 if model != ai.RG or not det.device.startswith("cuda"):
                     raise
                 # 不改变其他会话共享的模型。
                 det = Detector(ai.RG)
                 det.device = "cpu"
-                pred, meta = ai.predict(det, image, conf, nms, size)
+                pred, meta = run(det,image,conf,nms,size,rules,tile)
         except Exception as exc:
             lib.failure(row, exc, ai.DUAL if model == ai.DUAL else model.name)
         else:
@@ -465,6 +489,10 @@ def import_uploads(uploads, manual_name=None):
 
 
 def detect():
+    if names!=RAIL:
+        st.info("自定义任务 · 货运模板尚未训练。使用匹配的本地权重，或直接开始手动标注。")
+        if st.button("进入手动标注"):
+            go_to(3)
     st.caption("每次检测创建一个独立项目。模型自动画框后进入审核。想自己画框，请到「标注审核」导入。")
     left, right = st.columns([1.6, 1])
     with left.container(border=True):
@@ -479,17 +507,26 @@ def detect():
         st.caption(f"{label} · {selected[3]} px · 阈值 {selected[1]:.2f}")
         existing = [r for r in rows if r["state"] == STATES[0] and not r["human"]
                     and r["info"]["width"] and not r["info"].get("manual")]
+        prior = {p["id"]:p for p in lib.projects(sid)}
+        chosen = None
+        if prior and not uploads and not directory:
+            chosen = st.selectbox("已有项目重新推理（保留人工标注）",[None,*prior],
+                format_func=lambda i:project_title(prior[i]) if i else "仅未标注图库")
+            if chosen:
+                existing = [lib.sample(sid,i) for i in prior[chosen]["ids"]]
         if uploads or directory:
             source, count = "所选文件夹" if directory else "本次选择", len(uploads)
         else:
             samples_only = existing and all(Path(r["source"]).parent == Path("sample/images") for r in existing)
             source, count = "内置样例" if samples_only else "未标注图片（不含手动项目）", len(existing)
+        if chosen:
+            source=project_title(prior[chosen])
         st.markdown(f"**{source} · {count} 张**")
         start = st.button(f"开始检测 · {count} 张", disabled=not count, type="primary", width="stretch")
         if not count:
             st.caption("请添加图片。最近的结果可在「标注审核」查看。")
     if start:
-        batch = existing
+        batch = [lib.sample(sid,r["id"]) for r in existing] if not uploads else []
         if uploads:
             batch, _ = import_uploads(uploads)
         readable = [r for r in batch if r["info"]["width"]]
@@ -505,7 +542,7 @@ def detect():
         S.msg = f"已检测 {len(completed)} 张 · 共 {boxes} 个框"
         if failed:
             S.msg += f" · {failed} 张失败或损坏，详见数据质检"
-        project = lib.remember_batch(sid, completed, name)
+        project = chosen or lib.remember_batch(sid, completed, name)
         open_project(project)
     if not uploads and not directory and any(Path(r["source"]).parent == Path("sample/images") for r in rows):
         from sample_preview import previews
@@ -629,6 +666,7 @@ def review():
                 start_queue(remaining, "其余待审核")
             if st.button("查看并导出已确认图片", width="stretch"):
                 go_to(1)
+        wb.review_tools(lib,sid,r)
         with st.expander("切图设置"):
             advance = st.toggle("保存或确认后自动下一张", value=S.get("advance", True))
             skip = st.toggle("跳过已确认图片", value=S.get("skip_done", False), key="review_skip")
@@ -644,7 +682,7 @@ def review():
         if r["run"].get("sha256") in ai.DIGESTS:
             model_name = "RailGuard · 外部模型"
         if manual and not r["boxes"] and r["state"] != "已确认":
-            st.info("选择类别，直接拖动画框。按 W 继续画框，按 Enter 确认。")
+            st.info("拖动画框，或选多边形、关键点逐点标注。Enter 完成绘制，再按一次确认。")
         elif ai.can_annotate(r, names):
             st.info("按 P 自动找框，或点「画框」手动标注。")
         elif r["state"] != "已确认" and r["boxes"]:
@@ -677,10 +715,10 @@ def review():
                 "**Ctrl+Z / Y** 撤销与重做  \n"
                 "**A / D** 前后切图　**Enter** 确认  \n"
                 "**Ctrl+S** 保存待复核  \n"
-                "拖动边中点可单向缩放。勾选跟随聚焦后，切图或换框会自动放大目标。草稿只在当前标签页暂存，请及时保存。"
+                "拖动边中点可单向缩放。勾选跟随聚焦后，切图或换框会自动放大目标。草稿暂存在本机浏览器，请及时保存。"
             )
         if manual:
-            st.caption("草稿仅在本窗口暂存。按 Ctrl+S 可保存待复核。")
+            st.caption("草稿暂存在本机浏览器。按 Ctrl+S 可保存待复核。")
         elif st.button("检测下一批", width="stretch"):
             go_to(0)
         with st.expander("标注版本历史" if manual else "预测信息与版本历史"):
@@ -710,7 +748,7 @@ def review():
         )
         editor(
             img=canvas_image(str(lib.root.resolve() / r["asset"]), r["info"]["sha"]),
-            names=names, boxes=r["boxes"], pred=r["pred"], id=r["id"], rev=r["rev"],
+            names=names, boxes=r["boxes"], shapes=r["info"].get("shapes",[]), pred_shapes=r["run"].get("shapes",[]), pred=r["pred"], id=r["id"], rev=r["rev"],
             sid=sid, sha=r["info"]["sha"], ack=S.get("review_ack"),
             manual=manual, quick=bool(ai.can_annotate(r, names)), rail=names == RAIL, confirmed=r["state"] == "已确认",
             hints=hints, inQueue=bool(queue and queue["sid"] == sid),
@@ -742,6 +780,12 @@ def check(hard=False):
             continue
         records.append(r)
     if hard:
+        kind = st.radio("困难类型",["全部候选","困难正样本","困难负样本","图像异常"],horizontal=True)
+        if kind=="图像异常":
+            records = [r for r in records if "图像异常" in r["reasons"]]
+        elif kind!="全部候选":
+            records = [r for r in records if r["state"]=="已确认" and r["score"]>0 and
+                       bool(r["boxes"])==(kind=="困难正样本")]
         a,b,c = st.columns(3)
         k = a.number_input("Top-K",1,max(len(rows),1),min(10,max(len(rows),1)))
         unique = b.checkbox("按感知哈希去重", value=True)
@@ -802,6 +846,11 @@ def check(hard=False):
                 go_to(3, r["id"])
         else:
             st.error("损坏文件，请核查源路径")
+        if img is not None and any(t=="近似重复" for t,_ in r["issues"]):
+            import re
+            ref = int(re.search(r"#(\d+)", next(note for t,note in r["issues"] if t=="近似重复"))[1])
+            if st.button(f"SIFT 局部特征核对 · 对比 #{ref}"):
+                st.write("几何一致匹配数",wb.sift_score(img,lib.image(lib.sample(sid,ref))))
         for tag, note in r["issues"]:
             st.caption(f"{tag}　·　{note}")
 
@@ -810,14 +859,17 @@ def settings():
     left, right = st.columns(2)
     with left.container(border=True):
         st.subheader("新建数据集")
-        title_new = st.text_input("数据集名称")
+        template = st.selectbox("业务模板",list(TEMPLATES))
+        title_new = st.text_input("数据集名称",key="dataset_title")
+        if template=="铁路货运":
+            st.caption("尚未训练 · 可按具体任务删减类别，先做离线标注。")
         source = st.radio(
             "类别顺序来源", ["手动填写", "读取 YOLO 目录", "读取本地模型"], horizontal=True
         )
         if source == "手动填写":
             ns = [
                 x.strip()
-                for x in st.text_input("英文逗号分隔，ID 从 0 开始", ",".join(RAIL)).split(",")
+                for x in st.text_input("英文逗号分隔，ID 从 0 开始", ",".join(TEMPLATES[template]),key="names_"+template).split(",")
             ]
         elif source == "读取 YOLO 目录":
             path = st.text_input("含 data.yaml 或 classes.txt 的目录")
@@ -833,12 +885,13 @@ def settings():
             S.newset = lib.create(title_new, ns)
             S.focus = None
             go_to(1)
+        wb.profile(lib,sid,names)
         st.subheader("本机运行")
         st.caption(
             "将可信的 YOLO 检测 .pt 放入 models 后刷新。加载未知来源的权重存在执行恶意代码的风险。"
         )
         st.code(str(BASE))
-        st.caption("配置仅在本次浏览器会话内生效；数据与标注历史保存在 runtime/library。")
+        st.caption("数据与标注历史保存在 runtime/library。业务规则随数据集保存。")
     with right.container(border=True):
         st.subheader("质检阈值")
         labels = [
@@ -888,6 +941,7 @@ def settings():
                     st.error("至少一项权重大于零，分界需递增，灰度不超过 255，哈希距离不超过 64，匹配 IoU ≥ 0.1")
                 else:
                     S.cfg, S.weights = cfg, weights
+                    lib.profile(sid,dict(lib.profile(sid),quality=cfg,weights=weights))
                     flash("规则已应用")
 
 
@@ -1036,6 +1090,10 @@ if not lib.sets():
 sets = lib.sets()
 if loading is not None:
     loading.empty()
+if "dataset" not in S:
+    last = lib.db.execute("SELECT value FROM preference WHERE key='dataset'").fetchone()
+    if last and int(last[0]) in sets:
+        S.dataset = int(last[0])
 if "newset" in S:
     S.dataset = S.pop("newset")
 with st.sidebar:
@@ -1050,6 +1108,15 @@ with st.sidebar:
     else:
         sid = next(iter(sets))
     names = sets[sid][1]
+    if S.get("active_set")!=sid:
+        S.active_set = sid
+        S.focus = None
+        S.pop("queue",None)
+        rules = lib.profile(sid)
+        S.cfg = {**DEFAULT,**rules.get("quality",{})}
+        S.weights = {**WEIGHTS,**rules.get("weights",{})}
+        with lib.db:
+            lib.db.execute("INSERT OR REPLACE INTO preference VALUES('dataset',?)",(str(sid),))
     st.divider()
     order = [0, 3, 1, 6, 7]
     main = next((key for key, tabs in sections.items() if S.page in tabs), S.page)
@@ -1064,9 +1131,14 @@ with st.sidebar:
             width="stretch",
         ):
             go_to(i)
-    st.caption(f"离线运行　·　{len(names)} 个类别")
+    st.caption(f"2.0 · 离线运行　·　{len(names)} 个类别")
 try:
-    rows = lib.review_index(sid) if S.page == 3 else lib.rows(sid)
+    if S.page==0:
+        rows = [dict(r) for r in lib.db.execute("SELECT id,source,asset,state,human,info FROM samples WHERE sid=? ORDER BY id",(sid,))]
+        for row in rows:
+            row["info"]=json.loads(row["info"])
+    else:
+        rows = lib.review_index(sid) if S.page == 3 else lib.rows(sid) if main in (1,6) else []
     if S.page == 3:
         st.markdown(
             '<style>.block-container{padding:2.45rem 2.5rem 0.6rem}'
@@ -1097,11 +1169,14 @@ try:
             st.warning(message)
         else:
             st.success(message)
+    if main==6 and names!=RAIL:
+        st.info("当前业务未绑定评估结果。钢轨历史实验请切换至钢轨数据集查看。")
+        st.stop()
     if S.page == 9:
         from insights import sensitivity
-    {0: detect, 1: manage, 3: review, 4: check, 5: lambda: check(True), 6: evaluation,
+    {0: detect, 12:lambda:wb.monitor(lib,sid,names), 1: manage, 3: review, 4: check, 5: lambda: check(True), 6: evaluation,
      7: settings, 9: lambda: sensitivity(draw, show), 10: compare_models, 11: zero_page}[S.page]()
-except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError) as e:
+except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, ImportError, cv2.error) as e:
     st.error(f"操作未完成，请检查输入与文件权限。{e}")
 finally:
     lib.db.close()

@@ -129,7 +129,7 @@ def show(img, caption=None):
     if img is None:
         st.error("图片无法解码")
     else:
-        st.image(img, channels="BGR", caption=caption, width="stretch")
+        wb.preview_image(img,"stretch",caption)
 
 
 @st.cache_data(max_entries=48, show_spinner=False)
@@ -196,6 +196,8 @@ def pick(items, skip_confirmed=False):
 
 
 def statistics():
+    # 冷启动时先等待 pandas 完成初始化，避免 Plotly 读取未就绪的 Series。
+    import pandas as pd
     import plotly.graph_objects as go
 
     done = sum(r["state"] == STATES[3] for r in rows)
@@ -224,7 +226,7 @@ def statistics():
             )
         )
         fig.update_layout(
-            height=202,
+            height=max(202,32*len(names)+50),
             margin=dict(l=95, r=24, t=6, b=27),
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
@@ -1133,6 +1135,7 @@ with st.sidebar:
             go_to(i)
     st.caption(f"2.0 · 离线运行　·　{len(names)} 个类别")
 try:
+    wb.stop_if_leaving(S.page,sid)
     if S.page==0:
         rows = [dict(r) for r in lib.db.execute("SELECT id,source,asset,state,human,info FROM samples WHERE sid=? ORDER BY id",(sid,))]
         for row in rows:
@@ -1174,7 +1177,7 @@ try:
         st.stop()
     if S.page == 9:
         from insights import sensitivity
-    {0: detect, 12:lambda:wb.monitor(lib,sid,names), 1: manage, 3: review, 4: check, 5: lambda: check(True), 6: evaluation,
+    {0: detect, 12:lambda:wb.monitor(lib,sid,names,open_project), 1: manage, 3: review, 4: check, 5: lambda: check(True), 6: evaluation,
      7: settings, 9: lambda: sensitivity(draw, show), 10: compare_models, 11: zero_page}[S.page]()
 except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, ImportError, cv2.error) as e:
     st.error(f"操作未完成，请检查输入与文件权限。{e}")

@@ -13,6 +13,7 @@ def check_workbench_imports():
         from preannotation import DIGESTS, FLOOR
         from review_flow import apply_action
         from workbench import monitor
+        from monitoring import VideoJob
     except ImportError as exc:
         raise RuntimeError(
             "工作台组件缺失或版本不一致，请使用同一版本的完整源码。"

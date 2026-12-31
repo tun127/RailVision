@@ -114,9 +114,10 @@ def dataset_panel(lib,sid,rows,names,examples,near):
         new = st.selectbox("替换为",names)
         matched = [r for r in rows if not r["errors"] and any(names[b[0]]==old for b in r["boxes"])]
         if st.button(f"修改 {len(matched)} 张并退回待复核",disabled=old==new or not matched):
-            for r in matched:
-                changes = [[names.index(new) if names[b[0]]==old else b[0],*b[1:]] for b in r["boxes"]]
-                lib.update(r,changes,shapes=attributes(r))
+            with lib.transaction():
+                for r in matched:
+                    changes = [[names.index(new) if names[b[0]]==old else b[0],*b[1:]] for b in r["boxes"]]
+                    lib.update(r,changes,shapes=attributes(r))
             st.rerun()
 
 
@@ -130,7 +131,8 @@ def review_tools(lib,sid,r):
             start = st.number_input("起始图片编号",1,value=max(1,r["id"]-2))
             track = st.number_input("跟踪 ID",1)
             if st.button("插值至当前图"):
-                n = interpolate(lib,sid,start,r["id"],track)
+                with lib.transaction():
+                    n = interpolate(lib,sid,start,r["id"],track)
                 st.success(f"新增 {n} 张待复核，已有标注和预测已跳过")
     if r["state"]=="已确认":
         with st.expander("二次复核"):
@@ -148,75 +150,182 @@ def review_tools(lib,sid,r):
                 st.rerun()
 
 
-def monitor(lib,sid,names):
-    from edge import Engine, stream
+def preview_image(image, width, caption=None):
+    """小图随页面一起发送，快速切图时旧临时文件可能已经被服务清理。"""
+    import base64
+    import cv2
+    if max(image.shape[:2])<=1600:
+        ok,jpeg=cv2.imencode(".jpg",image,[cv2.IMWRITE_JPEG_QUALITY,92])
+        if ok:
+            src="data:image/jpeg;base64,"+base64.b64encode(jpeg).decode("ascii")
+            st.image(src,width=width,caption=caption)
+            return
+    st.image(image,channels="BGR",width=width,caption=caption)
+
+
+def stop_if_leaving(page,sid):
+    job=st.session_state.get("monitor_job")
+    if job and (page!=12 or job.sid!=sid):
+        job.stop.set()
+        if job.done.is_set():
+            st.session_state.pop("monitor_job",None)
+
+
+@st.fragment(run_every=.3)
+def _progress(job):
+    import time
+    job.last_seen=time.monotonic()
+    if job.done.is_set():
+        st.rerun()
+    frame,stats=job.latest
+    left,right=st.columns([4,1])
+    if right.button("停止监控",disabled=job.stop.is_set(),type="primary",width="stretch"):
+        job.stop.set()
+    with left:
+        if job.stop.is_set():
+            st.info("正在释放视频源并保存已处理的结果…")
+        elif stats:
+            st.markdown(f"**已处理 {stats['frames']} 帧**　·　{stats['fps']:.1f} FPS　·　当前 {stats['targets']} 个目标　·　{stats['events']} 次告警")
+            total=stats["total"]
+            if job.limit or total:
+                count=min(total,job.limit) if total and job.limit else total or job.limit
+                st.progress(min(1.,stats["frames"]/count))
+        else:
+            st.info("正在加载模型和打开视频…")
+    if frame is not None:
+        # 短周期刷新时，旧帧的临时 URL 可能在浏览器拉取前过期。仅预览图随页面发送。
+        import base64
+        import cv2
+        if frame.shape[1]>760:
+            h=max(1,round(frame.shape[0]*760/frame.shape[1]))
+            frame=cv2.resize(frame,(760,h),interpolation=cv2.INTER_AREA)
+        ok,jpeg=cv2.imencode(".jpg",frame,[cv2.IMWRITE_JPEG_QUALITY,82])
+        if ok:
+            data=base64.b64encode(jpeg).decode("ascii")
+            st.html(f'<img alt="实时检测预览" style="max-width:100%;max-height:60vh" src="data:image/jpeg;base64,{data}">')
+
+
+def monitor(lib,sid,names,open_project):
+    from monitoring import VideoJob, packages, history, read_events, imported_project, import_events
     from package_edge import package
+    from edge import draw
+    from store import decode
+    from detector import RAIL
     if Path("runtime_deploy").is_dir() and str(Path("runtime_deploy").resolve()) not in sys.path:
         sys.path.append(str(Path("runtime_deploy").resolve()))
-    base = Path(os.getenv("RV_TEST_DEVICE","runtime/devices"))
-    events_dir = lib.root/"events"
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    with st.expander("生成设备包"):
-        weights = st.selectbox("本地检测权重",sorted(Path("models").glob("*.pt")))
-        size = st.select_slider("设备输入边长",[320,416,512,640],value=416)
-        cfg = lib.profile(sid)
-        alerts = st.multiselect("需复核的类别",names,default=cfg.get("alerts",[]))
+    base=Path(os.getenv("RV_TEST_DEVICE","runtime/devices"))
+    root=lib.root/"events"
+    job=st.session_state.get("monitor_job")
+    if job:
+        if not job.done.is_set():
+            if job.sid!=sid:
+                job.stop.set()
+            _progress(job)
+            return
+        st.session_state.pop("monitor_job")
+        if job.sid==sid:
+            if job.error:
+                st.error(job.error)
+            else:
+                count=job.latest[1].get("frames",0)
+                status="已停止" if job.stop.is_set() else "检测完成"
+                st.success(f"{status} · 已处理 {count} 帧")
+    models,bad=packages(base,names)
+    if bad:
+        st.warning("已跳过无有效清单的设备包 · "+"、".join(bad))
+    cfg=lib.profile(sid)
+    with st.expander("生成设备包",expanded=not models):
+        weights=st.selectbox("本地检测权重",sorted(Path("models").glob("*.pt"),
+            key=lambda p:(p.name!="rail_refined.pt",p.name)))
+        size=st.select_slider("设备输入边长",[320,416,512,640],value=416)
+        alerts=st.multiselect("需复核的类别",names,default=cfg.get("alerts",names if names==RAIL else []))
+        if not alerts:
+            st.caption("未选择告警类别。只画框，不生成待复核截图。")
         if st.button("导出 ONNX 与独立运行程序",disabled=not weights):
             from detector import Detector
             if Detector(weights).names!=names:
                 raise ValueError("当前数据集类别与权重不符")
-            path = package(weights,base/stamp,size,alerts,cfg.get("limits"))
-            st.success(str(path.parent.resolve()))
-    options = list(base.glob("*/model.onnx"))
-    if not options:
-        st.info("先生成设备包。没有对应权重的业务只能手动标注。")
+            stamp=datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            path=package(weights,base/stamp,size,alerts,cfg.get("limits"))
+            st.session_state.msg=f"已生成设备包 · {path.parent.resolve()}"
+            st.rerun()
+    if models:
+        available=dict(models)
+        # 控件在视频运行期间被卸载；从非控件键恢复当前数据集的参数。
+        preset=st.session_state.get(f"video_preset_{sid}",{})
+        choices=list(available)
+        chosen=preset.get("model")
+        model=st.selectbox("设备包",choices,format_func=lambda p:p.parent.name,
+                           index=choices.index(chosen) if chosen in choices else 0,
+                           key=f"device_model_{sid}")
+        categories=available[model].get("alerts",[])
+        st.caption("告警类别 · "+("、".join(categories) or "未启用，仅显示检测框"))
+        sample=Path("runtime/rail20.avi")
+        demo=names==RAIL and sample.is_file() and st.checkbox(
+            "使用钢轨样例回放（20 张实图合成，非现场视频）",value=preset.get("demo",True),key=f"device_demo_{sid}")
+        source=str(sample) if demo else st.text_input("视频文件路径或摄像头编号",
+            value=preset.get("source",""),placeholder="本机 MP4 路径，或 0",key=f"device_source_{sid}").strip().strip('"')
+        a,b=st.columns(2)
+        limit=a.number_input("验证帧数上限",0,10000000,preset.get("limit",100),key=f"device_limit_{sid}",help="0 表示读完整段视频，摄像头需手动停止。")
+        cooldown=b.number_input("同类提示冷却秒数",0.,3600.,preset.get("cooldown",5.),key=f"device_cooldown_{sid}")
+        pace=a.checkbox("按原速度回放文件",value=preset.get("pace",True),key=f"device_pace_{sid}")
+        save=b.checkbox("保存带框视频",value=preset.get("save",False),key=f"device_save_{sid}")
+        st.caption("0 帧上限表示持续运行。切换页面会停止本机验证，保留已处理的告警。")
+        if st.button("开始本机验证",disabled=not source,type="primary"):
+            if source.isdecimal():
+                source=int(source)
+            elif not Path(source).is_file():
+                st.error("找不到本机视频，请检查路径。网络流请使用独立设备程序。")
+                return
+            st.session_state[f"video_preset_{sid}"]=dict(
+                model=model,demo=demo,source=preset.get("source","") if demo else str(source),
+                limit=limit,cooldown=cooldown,save=save,pace=pace)
+            job=VideoJob(sid,names,model,source,root,limit,cooldown,save,pace)
+            st.session_state.monitor_job=job
+            job.worker.start()
+            st.rerun()
+    else:
+        st.info("当前数据集没有匹配的设备包。货运任务需要先准备对应检测权重。")
+
+    runs=list(history(root,sid,names))
+    if not runs:
         return
-    model = st.selectbox("设备包",sorted(options,reverse=True))
-    sample = Path("runtime/rail20.avi")
-    demo = sample.is_file() and st.checkbox("使用钢轨样例回放（20 张实图合成，非现场视频）",value=names==["spalling","wheel burn","squat"])
-    source = str(sample) if demo else st.text_input("视频文件路径或摄像头编号",placeholder="本机 MP4 路径，或 0")
-    limit = st.number_input("验证帧数上限",1,5000,100)
-    cooldown = st.number_input("同类提示冷却秒数",0.,3600.,5.)
-    if st.button("开始本机验证",disabled=not source):
-        engine = Engine(model)
-        if engine.names!=names:
-            raise ValueError("当前数据集与设备包类别不符")
-        folder = events_dir/stamp
-        preview = st.empty()
-        for frame,boxes,stats in stream(engine,int(source) if source.isdigit() else source,folder,limit,cooldown,True):
-            if stats["frames"]%5==1:
-                preview.image(frame,channels="BGR",width=760)
-        st.success(str(folder.resolve()))
+    st.divider()
+    folder,meta,stats=st.selectbox("检测记录",runs,format_func=lambda x:
+        f"{x[0].name[:15]} · {x[1].get('source','视频')} · {x[2]['frames']} 帧 · {x[2]['events']} 次告警")
+    latency=stats.get("latency_ms")
+    timing=latency.get("frame") if isinstance(latency,dict) else None
+    p95=timing.get("p95") if isinstance(timing,dict) else None
+    delay=f"{p95:.1f} ms" if type(p95) in (float,int) else "无记录"
+    state="未正常结束" if meta.get("interrupted") else "已停止" if meta.get("stopped") else "已结束"
+    st.caption(f"{state}　·　{stats.get('fps','—')} FPS　·　整帧 P95 {delay}")
+    with st.expander("性能与文件"):
+        st.code(str(folder.resolve()))
+        if (folder/"result.mp4").is_file():
+            st.caption("带框视频已保存为 result.mp4")
         st.json(stats)
-    imported = {p["name"] for p in lib.projects(sid)}
-    for folder in sorted(events_dir.glob("*"),reverse=True)[:5]:
-        log = folder/"events.jsonl"
-        if not log.exists() or not log.stat().st_size:
-            continue
-        with st.expander("事件回流 · "+folder.name):
-            events = [json.loads(x) for x in log.read_text(encoding="utf8").splitlines()]
-            st.caption(f"{len(events)} 条事件 · 需人工判断")
-            selected = st.selectbox("查看事件",range(len(events)),key="ev"+folder.name,
-                format_func=lambda i:f'帧 {events[i]["frame"]} · {", ".join(events[i]["classes"])}')
-            preview_event = events[selected]
-            from edge import draw
-            from store import decode
-            im = decode((folder/Path(preview_event["image"]).name).read_bytes())
-            if im is not None:
-                st.image(draw(im,preview_event["boxes"]),channels="BGR",width=640)
-            if "设备事件 "+folder.name in imported:
-                st.caption("本批已导入，请到标注审核打开同名项目。")
-                continue
-            if st.button("导入告警原图及预测",key=str(folder)):
-                meta = next((json.loads(p.with_suffix(".json").read_bytes()) for p in options
-                             if json.loads(p.with_suffix(".json").read_bytes())["sha256"]==events[0]["sha256"]),None)
-                if not meta or meta["names"]!=names:
-                    raise ValueError("原模型清单缺失或类别不符")
-                ids = lib.add_ids(sid,((e["image"],(folder/Path(e["image"]).name).read_bytes(),None,
-                    dict(video=e.get("video",folder.name),validation_only=e.get("video")==SAMPLE_VIDEO,frame=e["frame"],seconds=e["seconds"])) for e in events))
-                rows = [lib.sample(sid,i) for i in ids]
-                for r,e in zip(rows,events):
-                    lib.update(r,e["boxes"],run=dict(model="ONNX",sha256=e["sha256"],time=e["utc"]))
-                lib.remember_batch(sid,rows,"设备事件 "+folder.name)
-                st.session_state.msg = "已加入标注审核项目"
-                st.rerun()
+    if not stats["events"]:
+        st.info("此记录没有触发告警。请核对告警类别、阈值和目标可见性。")
+        return
+    with st.expander("事件回流 · "+folder.name):
+        events=read_events(folder)
+        if len(events)!=stats["events"]:
+            st.warning("事件条数与检测记录不符，未导入。")
+            return
+        selected=st.selectbox("查看事件",range(len(events)),key="ev"+folder.name,
+            format_func=lambda i:f'帧 {events[i]["frame"]} · {events[i]["seconds"]:.2f} 秒 · {", ".join(events[i]["classes"])}')
+        event=events[selected]
+        image=folder/event["image"]
+        im=decode(image.read_bytes()) if image.is_file() else None
+        if im is None:
+            st.warning("该截图损坏或缺失，请检查本机文件。")
+        else:
+            preview_image(draw(im,event["boxes"]),640)
+        pid=imported_project(lib,sid,folder)
+        if pid:
+            if st.button("打开本批标注审核",key="review"+folder.name):
+                open_project(pid)
+        elif st.button("导入告警原图及预测",key=str(folder),disabled=im is None):
+            import_events(lib,sid,folder,events,[m for _,m in models])
+            st.session_state.msg="已加入标注审核项目"
+            st.rerun()

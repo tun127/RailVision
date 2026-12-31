@@ -1,5 +1,5 @@
 // 几何数据只在画布内部附到数组第六项，保存时拆回原图坐标和属性。
-let sketch=[], shapeTool="";
+let sketch=[], redoPoints=[], shapeTool="";
 const options=["occluded","truncated","difficult"];
 function attach(list,meta) {
   return list.map((b,i)=>meta?.[i] && Object.keys(meta[i]).length ?
@@ -42,15 +42,36 @@ function paintGeometry() {
 function shapeSync(busy){
   const b=boxes[selected],m=b?.[5]||{};
   for(const id of options) $(id).checked=!!m[id];
-  $("track").value=m.track||"";
+  if(document.activeElement!==$("track"))$("track").value=m.track||"";
   for(const el of $("attrs").querySelectorAll("input,button"))el.disabled=busy||!b;
   for(const id of ["polygon","pose","classify","more"]) $(id).disabled=busy;
-  $("done").hidden=!shapeTool;
+  $("done").hidden=$("cancelShape").hidden=!shapeTool;
+  if(shapeTool){
+    for(const id of ["move","add","classify","target","del","adopt","restore","save","confirm","annotate","emptyOK","polygon","pose"])
+      $(id).disabled=true;
+    $("done").disabled=busy || sketch.length<(shapeTool==="polygon"?3:1);
+    $("cancelShape").disabled=busy;
+    $("undo").disabled=busy || !sketch.length;
+    $("redo").disabled=busy || !redoPoints.length;
+    $("done").textContent="完成绘制 · "+sketch.length;
+    $("hint").textContent="Enter 完成 · 退格撤点 · Esc 取消";
+  }
+  if(boxes[0]?.[5]?.classify){
+    for(const id of ["add","polygon","pose","copy","adopt"]) $(id).disabled=true;
+  }
   for(const id of ["polygon","pose"])$(id).classList.toggle("on",shapeTool===id);
 }
-function resetTool(){sketch=[];shapeTool="";}
+function resetTool(){sketch=[];redoPoints=[];shapeTool="";}
+function savePoints(){storeDraft();sync();scheduleLayout();}
+function stepPoint(redo){
+  const from=redo?redoPoints:sketch,to=redo?sketch:redoPoints;
+  if(from.length)to.push(from.pop());
+  savePoints();
+}
+function cancelShape(){resetTool();savePoints();focusCanvas();}
+$("cancelShape").onclick=cancelShape;
 function startShape(kind){
-  if(drag||pending) return;
+  if(drag||pending||shapeTool) return;
   sketch=[];shapeTool=kind;mode="move";selected=-1;
   sync();scheduleLayout();focusCanvas();
   notice("逐点单击 · Enter 完成 · 退格撤点 · Esc 取消");
@@ -84,8 +105,13 @@ function editSelected(change){
   changed(before);focusCanvas();
 }
 $("track").onchange=()=>editSelected(b=>{
-  if(+$("track").value)b[5].track=+$("track").value;
-  else delete b[5].track;
+  const t=$("track").value;
+  if(!t){delete b[5].track;return;}
+  if(!Number.isSafeInteger(+t)||+t<1||boxes.some((o,i)=>i!==selected&&o[5]?.track===+t)){
+    $("track").value=b[5].track||"";
+    notice("跟踪 ID 必须为本图未占用的正整数",true);return;
+  }
+  b[5].track=+t;
 });
 for(const id of options)$(id).onchange=()=>editSelected(b=>b[5][id]=$(id).checked);
 $("more").onclick=()=>{$("attrs").hidden=!$("attrs").hidden;scheduleLayout();};

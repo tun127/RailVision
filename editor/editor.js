@@ -157,10 +157,10 @@ function paint() {
 function snapshot() {return {boxes:structuredClone(boxes),selected,origins:origins.slice()};}
 function storeDraft() {
   const json=JSON.stringify(boxes);
-  const dirty=json!==saved;
+  const dirty=json!==saved || sketch.length>0;
   $("draft").textContent=dirty?"草稿已暂存":"";
   try {
-    if (dirty) localStorage.setItem(draftKey,JSON.stringify({boxes,origins}));
+    if (dirty) localStorage.setItem(draftKey,JSON.stringify({boxes,origins,sketch,shapeTool,sketchClass:+$("cls").value}));
     else localStorage.removeItem(draftKey);
   } catch { if (dirty) $("draft").textContent="未暂存，请及时保存"; }
 }
@@ -177,7 +177,6 @@ function alreadyAdded(index) {
 function sync() {
   const busy=!!pending || !image;
   document.body.classList.toggle("busy",busy);
-  shapeSync(busy);
   const empty=boxes.length===0;
   const old=$("negative").hidden;
   $("negative").hidden=!empty;
@@ -221,7 +220,8 @@ function sync() {
     preview && !used?"黄色虚线仅作提示 · 请核对全图":
     $("reference").checked?"紫色参考框仅供比对":reviewed?(data.advance?"已确认 · Enter 下一张":"已确认"):
     empty?"W 画框 · N 无目标 · Enter 确认":"Q/E 换框 · H 原图 · Enter 确认";
-  canvas.style.cursor=space?"grab":mode==="add"?"crosshair":"default";
+  shapeSync(busy);
+  canvas.style.cursor=space?"grab":mode==="add"||shapeTool?"crosshair":"default";
   requestPaint();
 }
 function changed(before) {
@@ -251,7 +251,7 @@ function choose(i) {
 function setClass(id) {
   if (id<0 || id>=data.names.length) return;
   $("cls").value=id;
-  if (selected<0) {sync();return;}
+  if (selected<0) {if(shapeTool)storeDraft();sync();return;}
   const before=snapshot();
   boxes[selected][0]=id;
   changed(before);
@@ -302,7 +302,11 @@ canvas.onpointerdown=e=>{
   if(shapeTool){
     if(x<view.x||x>view.x+view.w||y<view.y||y>view.y+view.h)return;
     const p=original(x,y);
-    sketch.push(shapeTool==="pose"?[...p,2]:p);requestPaint();return;
+    if(!sketch.some(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<1e-7)){
+      sketch.push(shapeTool==="pose"?[...p,2]:p);
+      redoPoints=[];savePoints();
+    }
+    return;
   }
   if(mode==="move" && selected>=0){
     const m=boxes[selected][5],points=m?.pose||m?.polygon;
@@ -332,7 +336,7 @@ canvas.onpointermove=e=>{
   const [x,y]=screenPoint(e);
   if(!drag) {
     const {index,corner,edge,label}=hit(x,y);
-    canvas.style.cursor=space?"grab":mode==="add"?"crosshair":label?"pointer":
+    canvas.style.cursor=space?"grab":mode==="add"||shapeTool?"crosshair":label?"pointer":
       edge!==undefined?(edge%2?"ns-resize":"ew-resize"):corner!==undefined?
       (corner%2?"nesw-resize":"nwse-resize"):index>=0?"move":"default";
     return;
@@ -387,7 +391,7 @@ canvas.onwheel=e=>{
   e.preventDefault();
   adjustZoom(e.deltaY<0?1.25:.8,...screenPoint(e));
 };
-canvas.ondblclick=()=>{if(selected>=0) locate();};
+canvas.ondblclick=()=>{if(shapeTool && sketch.length)finishShape();else if(selected>=0) locate();};
 window.addEventListener("blur",()=>{
   space=false;
   if(peek) {peek=false;requestPaint();}
@@ -395,7 +399,7 @@ window.addEventListener("blur",()=>{
 });
 
 function submit(action) {
-  if(shapeTool)return notice("请先完成绘制或按 Esc 取消",true);
+  if(shapeTool && !["prev","next"].includes(action))return notice("请先完成绘制或按 Esc 取消",true);
   if(!image || pending || drag || $(action).disabled) return;
   if(action==="confirm" && data.confirmed && JSON.stringify(boxes)===saved) action="next";
   if(action==="confirm" && !boxes.length && !$("emptyOK").checked) {
@@ -455,7 +459,11 @@ classButtons.forEach((btn,i)=>btn.onclick=()=>{
 $("follow").onchange=()=>{if($("follow").checked) follow();else tools.fit();focusCanvas();};
 for(const [id,fn] of Object.entries(tools)) $(id).onclick=e=>{
   if((id==="confirm" || id==="save") && e.detail>1) return;
-  if(!drag && !pending && image) {fn();focusCanvas();}
+  if(!drag && !pending && image) {
+    if(shapeTool && ["undo","redo"].includes(id))stepPoint(id==="redo");
+    else fn();
+    focusCanvas();
+  }
 };
 $("cls").onchange=()=>{setClass(+$("cls").value);focusCanvas();};
 $("target").onchange=()=>{choose(+$("target").value);follow();focusCanvas();};
@@ -480,9 +488,12 @@ document.addEventListener("keydown",e=>{
   if(ctrl && key==="s") e.preventDefault();
   if(pending) return;
   if(shapeTool && !e.target.closest("input,select")){
-    if(key==="enter")finishShape();
-    if(key==="escape"){resetTool();sync();scheduleLayout();}
-    if(key==="backspace"){sketch.pop();requestPaint();}
+    if(key==="enter" && !e.repeat)finishShape();
+    if(key==="escape")cancelShape();
+    if(key==="backspace" || (ctrl && key==="z" && !e.shiftKey))stepPoint(false);
+    if(ctrl && (key==="y" || (key==="z" && e.shiftKey)))stepPoint(true);
+    if(ctrl && key==="s")notice("顶点已暂存，完成绘制后可保存到项目");
+    if(/^[1-9]$/.test(key))setClass(+key-1);
     if(key===" ")space=true;
     e.preventDefault();return;
   }
@@ -586,14 +597,20 @@ function loadImage(a) {
       origins=Array.isArray(raw.origins) && raw.origins.length===boxes.length &&
         raw.origins.every(k=>k===null || (Number.isInteger(k) && data.hints[k]))?
         raw.origins:boxes.map(()=>null);
+      if(["polygon","pose"].includes(raw.shapeTool) && Array.isArray(raw.sketch) &&
+          raw.sketch.length && raw.sketch.every(p=>Array.isArray(p) &&
+          p.length===(raw.shapeTool==="pose"?3:2) && p.every(Number.isFinite))){
+        shapeTool=raw.shapeTool;sketch=raw.sketch;
+        if(a.names[raw.sketchClass]!==undefined)$("cls").value=raw.sketchClass;
+      }
       notice("已恢复本机的未提交草稿");
     }
   } catch { /* 禁止浏览器存储时仍可正常手动保存。 */ }
   undoStack=JSON.stringify(boxes)===saved?[]:[{boxes:structuredClone(a.boxes),selected:-1,
     origins:a.boxes.map(()=>null)}];
   redoStack=[];
-  selected=boxes.length?0:-1;
-  mode=a.manual && !boxes.length ? "add" : "move";
+  selected=!shapeTool && boxes.length?0:-1;
+  mode=a.manual && !shapeTool && !boxes.length ? "add" : "move";
   zoom=1;
   center=[.5,.5];
   sync();

@@ -8,6 +8,13 @@
 
 首次安装请使用 Python 3.11，依次运行 install.bat、check-env.bat 和 打开RailVision.bat。使用现有图库前请备份 runtime/library。
 
+本地快速验证可运行以下命令。脚本只使用仓库已有钢轨权重及演示图片，不下载货运模型。设备目录不能与已有目录重名。
+
+~~~powershell
+.\.venv\Scripts\python.exe package_edge.py models/rail_refined.pt runtime/devices/rail416
+.\.venv\Scripts\python.exe verify20.py runtime/devices/rail416/model.onnx
+~~~
+
 ## 保留的钢轨工作流
 
 [Windows 安装](#如何运行) · [标注指南](docs/标注审核.md) · [RailGuard 接入与复测](docs/RailGuard.md) · [训练与部署实验](docs/1.4实验与验收.md)
@@ -44,10 +51,10 @@ RailVision 把批量检测、手动画框、人工审核和数据质检放在一
 
 ## 如何运行
 
-仓库包含原有推理权重、20 张演示图、实验记录和测试。Windows 上安装 64 位 Python 3.11 和 Python 启动器后，执行以下命令。也可以下载 [源码 ZIP](https://github.com/tun127/RailVision/archive/refs/heads/main.zip)，解压后依次双击两个批处理文件。
+仓库包含原有推理权重、20 张演示图、实验记录和测试。Windows 上安装 64 位 Python 3.11 和 Python 启动器后，执行以下命令。也可以下载 [源码 ZIP](https://github.com/tun127/RailVision/archive/refs/heads/upgrade/2.0.zip)，解压后依次双击两个批处理文件。
 
 ```powershell
-git clone https://github.com/tun127/RailVision.git
+git clone --branch upgrade/2.0 https://github.com/tun127/RailVision.git
 cd RailVision
 .\install.bat
 .\start.bat

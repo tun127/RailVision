@@ -37,3 +37,8 @@ private_notes/
 .idea/
 .DS_Store
 Thumbs.db
+
+# 设备回放和告警目录
+events/
+*.avi
+*.engine

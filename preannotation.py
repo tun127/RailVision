@@ -4,7 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from detector import RAIL
-from railguard import FILE as RG, DIGESTS
+from railguard import FILE as RG, DIGESTS, REPACKED
+
+# 1.4 的 clues.py 和 offline_demo.py 仍引用这个名称，值对应当时的本地权重。
+# 2.0 的加载与校验继续使用 DIGESTS，同时支持已核对的原版和重新打包版。
+RG_SHA = REPACKED
 
 DUAL = "双模型复核"
 PAIR = [Path("models/rail_s.pt"), Path("models/rail_refined.pt")]

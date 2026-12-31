@@ -1,6 +1,7 @@
 """单机 SQLite 存储。原图以内容摘要命名，预测与编辑分别保留历史。"""
 
 import io
+from contextlib import contextmanager
 import json
 import sqlite3
 import zipfile
@@ -86,6 +87,8 @@ class Library:
               id INTEGER PRIMARY KEY, sid INTEGER NOT NULL, name TEXT NOT NULL,
               kind TEXT NOT NULL, ids TEXT NOT NULL, current_image INTEGER);
             CREATE INDEX IF NOT EXISTS projects_by_set ON projects(sid, id);
+            CREATE TABLE IF NOT EXISTS event_imports(
+                sid INTEGER, recording TEXT, project INTEGER NOT NULL, PRIMARY KEY(sid,recording));
             CREATE TABLE IF NOT EXISTS repairs(sample INTEGER PRIMARY KEY, added INTEGER NOT NULL);
         """
         )
@@ -96,6 +99,16 @@ class Library:
                 self.db.execute("""INSERT INTO projects(sid,name,kind,ids)
                     SELECT sid,'上次检测','ai',ids FROM latest_batch b
                     WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.sid=b.sid AND p.kind='ai')""")
+
+    @contextmanager
+    def transaction(self):
+        """批量操作共用外层事务，任一标注失败时整批撤回。"""
+        if self.db.in_transaction:
+            yield
+        else:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                yield
 
     def profile(self,sid,rules=None):
         if rules is not None:
@@ -148,7 +161,7 @@ class Library:
 
     def remember_batch(self, sid, completed, name=""):
         ids = [r["id"] for r in completed if r["sid"] == sid]
-        with self.db:
+        with self.transaction():
             return self._new_project(sid, name, "ai", ids)
 
     def latest_batch(self, sid):
@@ -169,7 +182,7 @@ class Library:
         # 使用本次 INSERT 的真实主键，避免混入旧图或另一窗口刚导入的图片。
         nc = len(self.sets()[sid][1])
         ids, readable = [], []
-        with self.db:
+        with self.transaction():
             for source, raw, txt, *extra in items:
                 image = decode(raw)
                 f = features(raw, image)
@@ -291,7 +304,7 @@ class Library:
             info.pop("second_review",None)
             if interpolated:
                 info["interpolated"] = interpolated
-        with self.db:
+        with self.transaction():
             cur = self.db.execute(
                 """UPDATE samples SET info=?,boxes=?,errors=?,state=?,human=?,
                 pred=?,run=?,rev=rev+1 WHERE id=? AND rev=?""",

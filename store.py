@@ -75,6 +75,10 @@ class Library:
             CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY, sid INTEGER, source TEXT,
               asset TEXT, info TEXT, original TEXT, boxes TEXT, errors TEXT, state TEXT,
               human INTEGER, pred TEXT DEFAULT '[]', run TEXT DEFAULT '{}', rev INTEGER DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS samples_by_set ON samples(sid,id);
+            CREATE TABLE IF NOT EXISTS preference(key TEXT PRIMARY KEY,value TEXT);
+            CREATE TABLE IF NOT EXISTS profiles(sid INTEGER PRIMARY KEY, rules TEXT);
+            CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY,sid INTEGER,name TEXT,manifest TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, sample INTEGER,
               event TEXT, payload TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS latest_batch(sid INTEGER PRIMARY KEY, ids TEXT NOT NULL);
@@ -92,6 +96,13 @@ class Library:
                 self.db.execute("""INSERT INTO projects(sid,name,kind,ids)
                     SELECT sid,'上次检测','ai',ids FROM latest_batch b
                     WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.sid=b.sid AND p.kind='ai')""")
+
+    def profile(self,sid,rules=None):
+        if rules is not None:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO profiles VALUES(?,?)",(sid,dump(rules)))
+        row = self.db.execute("SELECT rules FROM profiles WHERE sid=?",(sid,)).fetchone()
+        return json.loads(row[0]) if row else {}
 
     def create(self, name, names):
         if (
@@ -159,7 +170,7 @@ class Library:
         nc = len(self.sets()[sid][1])
         ids, readable = [], []
         with self.db:
-            for source, raw, txt in items:
+            for source, raw, txt, *extra in items:
                 image = decode(raw)
                 f = features(raw, image)
                 if manual_name is not None:
@@ -172,6 +183,14 @@ class Library:
                 if not (self.root / asset).exists():
                     (self.root / asset).write_bytes(raw)
                 boxes, errors = parse(txt, nc)
+                if extra:
+                    f.update(extra[0])
+                    if f.get("roi_rect") and image is not None:
+                        from data_engine import roi_quality
+                        f["roi"] = roi_quality(image,f["roi_rect"])
+                    if "shapes" in f:
+                        from annotations import validate
+                        validate(boxes, f["shapes"])
                 cur = self.db.execute(
                     """INSERT INTO samples(sid,source,asset,info,original,boxes,errors,state,human)
                    VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -231,7 +250,7 @@ class Library:
         """只保存错误类型，不把文件路径或异常堆栈写入导出包。"""
         self.update(r, [], run={"failed": True, "error": type(exc).__name__, "model": model})
 
-    def update(self, r, boxes, confirm=False, run=None, origins=None):
+    def update(self, r, boxes, confirm=False, run=None, origins=None, shapes=None, interpolated=None):
         nc = len(self.sets()[r["sid"]][1])
         clean, errors = parse(yolo(boxes), nc)
         if errors or not r["info"]["width"]:
@@ -257,12 +276,27 @@ class Library:
                 added = max(0, min(len(clean), added + len(clean)-len(before)))
             else:
                 added = min(added, len(clean))
+        from annotations import attributes, validate
+        info = dict(r["info"])
+        if prediction:
+            shapes = run.get("shapes",[{} for _ in boxes])
+            validate(boxes,shapes)
+        if not prediction or not (r["human"] or run.get("failed")):
+            if shapes is None and any(attributes(r)):
+                raise ValueError("存在多类型标注，请刷新画布后操作")
+            shapes = shapes if shapes is not None else [{} for _ in clean]
+            validate(clean,shapes)
+            info["shapes"] = shapes
+            info.pop("interpolated",None)
+            info.pop("second_review",None)
+            if interpolated:
+                info["interpolated"] = interpolated
         with self.db:
             cur = self.db.execute(
-                """UPDATE samples SET boxes=?,errors=?,state=?,human=?,
+                """UPDATE samples SET info=?,boxes=?,errors=?,state=?,human=?,
                 pred=?,run=?,rev=rev+1 WHERE id=? AND rev=?""",
                 (
-                    dump(clean),
+                    dump(info),dump(clean),
                     dump(issues),
                     state,
                     r["human"] if prediction else 1,
@@ -279,7 +313,7 @@ class Library:
             payload = {"pred": pred, "run": run} if prediction else {"boxes": clean}
             if hint_links:
                 payload["adopted_hints"] = hint_links
-            payload.update(rev=r["rev"]+1, added=added, state=state, before=r["boxes"])
+            payload.update(previous_shapes=attributes(r),shapes=shapes,interpolated=interpolated,rev=r["rev"]+1, added=added, state=state, before=r["boxes"])
             event = ("推理失败" if run.get("failed") else "推理") if prediction else state
             if prediction and run.get("replay"):
                 event = "历史预测回放"
@@ -302,6 +336,8 @@ class Library:
         manifest = []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for r in rows:
+                if not hard and any(m.get("classify") for m in r["info"].get("shapes",[])):
+                    raise ValueError("整图分类请通过多格式导出")
                 if not hard and (mandatory(r) or r["state"] != STATES[3] or r["blocked"]):
                     continue
                 key = f"rv_{r['id']:06}"
@@ -310,7 +346,7 @@ class Library:
                     z.writestr("labels/" + key + ".txt", yolo(r["boxes"]))
                 manifest.append(
                     dict(
-                        key=key,
+                        key=key, metadata=r["info"],
                         sha256=r["info"]["sha"],
                         source=Path(r["source"]).name if demo else r["source"],
                         inference=phase(r), review=review_label(r), added=r.get("added",0),

@@ -163,7 +163,11 @@ def run():
     from streamlit.web import cli
 
     with socket.socket() as s:
-        s.bind((HOST, 0))
+        # 浏览器草稿按来源隔离，优先使用固定回环端口。
+        try:
+            s.bind((HOST, 18746))
+        except OSError:
+            s.bind((HOST, 0))
         port = s.getsockname()[1]
     write_state(port, "starting")
     os.environ.update(RV_DESKTOP="1", RV_HOME=str(BASE / "runtime/library"),

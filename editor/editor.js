@@ -110,7 +110,8 @@ function outline(b,i,layer) {
   }
   const title=className(b[0]);
   const label=layer==="weak"?"提示 "+title+" "+b[5].toFixed(3):
-    layer==="ai"?"AI "+title+" "+b[5].toFixed(2):layer==="ref"?"参考 "+title:"#"+(i+1)+" "+title;
+    layer==="ai"?"AI "+title+" "+b[5].toFixed(2):layer==="ref"?"参考 "+title:
+    "#"+(i+1)+" "+title+(b[5]?.track?" · ID "+b[5].track:"");
   ctx.font="bold 12px sans-serif";
   const w=ctx.measureText(label).width+10;
   // 工作框、预测和参考同时出现时，优先为标签选择不遮住其它文字的位置。
@@ -144,9 +145,10 @@ function paint() {
   boxes.forEach((b,i)=>{ if (selected!==i) outline(b,i,"work"); });
   if (boxes[selected]) outline(boxes[selected],selected,"work");
   if ($("reference").checked) data.reference.forEach((b,i)=>outline(b,i,"ref"));
+  paintGeometry();
   const b=boxes[selected];
   // 只为未改动的模型框显示模型分数，人工修改后避免把分数归给新框。
-  const pred=b && data.pred.find(p=>p.length>5 && b.every((v,k)=>Math.abs(v-p[k])<1e-6));
+  const pred=b && data.pred.find(p=>p.length>5 && b.slice(0,5).every((v,k)=>Math.abs(v-p[k])<1e-6));
   $("counter").textContent=boxes.length+" 个框"+(b?"　#"+(selected+1)+" · "+
     Math.round(b[3]*image.width)+" × "+Math.round(b[4]*image.height)+" px":"")+(pred?"　AI "+pred[5].toFixed(2):"");
 }
@@ -158,8 +160,8 @@ function storeDraft() {
   const dirty=json!==saved;
   $("draft").textContent=dirty?"草稿已暂存":"";
   try {
-    if (dirty) sessionStorage.setItem(draftKey,JSON.stringify({boxes,origins}));
-    else sessionStorage.removeItem(draftKey);
+    if (dirty) localStorage.setItem(draftKey,JSON.stringify({boxes,origins}));
+    else localStorage.removeItem(draftKey);
   } catch { if (dirty) $("draft").textContent="未暂存，请及时保存"; }
 }
 // 仅当工作框来自相同提示，或与提示几乎重合时，阻止再次加入。
@@ -175,6 +177,7 @@ function alreadyAdded(index) {
 function sync() {
   const busy=!!pending || !image;
   document.body.classList.toggle("busy",busy);
+  shapeSync(busy);
   const empty=boxes.length===0;
   const old=$("negative").hidden;
   $("negative").hidden=!empty;
@@ -296,6 +299,16 @@ canvas.onpointerdown=e=>{
     canvas.style.cursor="grabbing";
     return;
   }
+  if(shapeTool){
+    if(x<view.x||x>view.x+view.w||y<view.y||y>view.y+view.h)return;
+    const p=original(x,y);
+    sketch.push(shapeTool==="pose"?[...p,2]:p);requestPaint();return;
+  }
+  if(mode==="move" && selected>=0){
+    const m=boxes[selected][5],points=m?.pose||m?.polygon;
+    const vertex=points?.findIndex(([a,b,v])=>v!==0&&Math.hypot(view.x+a*view.w-x,view.y+b*view.h-y)<8);
+    if(vertex>=0){drag={...state,before:snapshot(),vertex};return;}
+  }
   if (mode==="add") {
     if (x<view.x || x>view.x+view.w || y<view.y || y>view.y+view.h) return;
     const anchor=original(x,y);
@@ -332,6 +345,10 @@ canvas.onpointermove=e=>{
     return;
   }
   const b=boxes[selected];
+  if(drag.vertex!==undefined){
+    const p=(b[5].polygon||b[5].pose)[drag.vertex];
+    p.splice(0,2,...original(x,y));boundShape(b);requestPaint();return;
+  }
   if(drag.edge!==undefined) {
     // 从拖动起点计算增量，只改变一个方向，另一边固定且不允许翻转。
     const prev=drag.before.boxes[selected], axis=drag.edge%2, k=axis+1;
@@ -348,6 +365,7 @@ canvas.onpointermove=e=>{
     const prev=drag.before.boxes[selected];
     moveBox(b,prev[1]+dx,prev[2]+dy);
   }
+  updateGeometry(boxes[selected],drag.before.boxes[selected]);
   requestPaint();
 };
 function finish(cancel=false) {
@@ -377,6 +395,7 @@ window.addEventListener("blur",()=>{
 });
 
 function submit(action) {
+  if(shapeTool)return notice("请先完成绘制或按 Esc 取消",true);
   if(!image || pending || drag || $(action).disabled) return;
   if(action==="confirm" && data.confirmed && JSON.stringify(boxes)===saved) action="next";
   if(action==="confirm" && !boxes.length && !$("emptyOK").checked) {
@@ -389,7 +408,7 @@ function submit(action) {
   pending={token,key:draftKey,write:action==="confirm" || action==="save"};
   sync();
   send("setComponentValue",{dataType:"json",value:{
-    action,id:data.id,rev:data.rev,token,boxes,negative:$("emptyOK").checked,
+    action,id:data.id,rev:data.rev,token,boxes:boxes.map(b=>b.slice(0,5)),shapes:boxes.map(b=>b[5]||{}),negative:$("emptyOK").checked,
     origins:origins.some(k=>k!==null)?origins:null
   }});
 }
@@ -408,7 +427,7 @@ const tools={
   undo:()=>restoreStep(undoStack,redoStack), redo:()=>restoreStep(redoStack,undoStack),
   restore:()=>{
     const before=snapshot();
-    boxes=data.pred.map(b=>b.slice(0,5));
+    boxes=attach(data.pred,data.pred_shapes);
     origins=boxes.map(()=>null);
     selected=boxes.length?0:-1;
     mode="move";
@@ -460,11 +479,19 @@ document.addEventListener("keydown",e=>{
   const ctrl=e.ctrlKey || e.metaKey;
   if(ctrl && key==="s") e.preventDefault();
   if(pending) return;
+  if(shapeTool && !e.target.closest("input,select")){
+    if(key==="enter")finishShape();
+    if(key==="escape"){resetTool();sync();scheduleLayout();}
+    if(key==="backspace"){sketch.pop();requestPaint();}
+    if(key===" ")space=true;
+    e.preventDefault();return;
+  }
   if(e.key==="Escape") {finish(true);choose(-1);focusCanvas();return;}
   if(drag || peek || e.target.closest("select,input,button")) return;
   const delta=arrows[e.key];
   if(e.repeat && !delta) {if(key===" ") e.preventDefault();return;}
   if(ctrl) {
+    if(key==="d"){e.preventDefault();$("copy").click();return;}
     if(!["s","z","y"].includes(key)) return;
     $(key==="s"?"save":key==="y"||e.shiftKey?"redo":"undo").click();
   } else if(key==="n" && !boxes.length) {
@@ -479,7 +506,7 @@ document.addEventListener("keydown",e=>{
   } else if(delta && selected>=0) {
     const b=boxes[selected],before=snapshot(),step=e.shiftKey?10:1;
     moveBox(b,b[1]+delta[0]*step/image.width,b[2]+delta[1]*step/image.height);
-    changed(before);
+    updateGeometry(b,before.boxes[selected]);changed(before);
   } else if((key==="q" || key==="e") && boxes.length) {
     choose(selected<0?0:(selected+(key==="q"?-1:1)+boxes.length)%boxes.length);
     follow();
@@ -507,7 +534,7 @@ function loadImage(a) {
     lastAck=ack.token;
     if(pending?.token===ack.token) {
       if (ack.ok && pending.write) {
-        try {sessionStorage.removeItem(pending.key);} catch {}
+        try {localStorage.removeItem(pending.key);} catch {}
       }
       pending=null;
     }
@@ -545,19 +572,21 @@ function loadImage(a) {
   if(a.names.includes(prevClass)) $("cls").value=a.names.indexOf(prevClass);
   image=null;
   ctx.clearRect(0,0,width,height);
+  resetTool();
+  a.boxes=attach(a.boxes,a.shapes);
   saved=JSON.stringify(a.boxes);
   boxes=structuredClone(a.boxes);
   origins=boxes.map(()=>null);
   try {
-    const raw=JSON.parse(sessionStorage.getItem(key));
+    const raw=JSON.parse(localStorage.getItem(key));
     const restored=Array.isArray(raw)?raw:raw?.boxes;
-    if(Array.isArray(restored) && restored.every(b=>Array.isArray(b) && b.length===5 &&
-        b.every(Number.isFinite) && Number.isInteger(b[0]) && a.names[b[0]]!==undefined)) {
+    if(Array.isArray(restored) && restored.every(b=>Array.isArray(b) && [5,6].includes(b.length) &&
+        b.slice(0,5).every(Number.isFinite) && Number.isInteger(b[0]) && a.names[b[0]]!==undefined)) {
       boxes=restored;
       origins=Array.isArray(raw.origins) && raw.origins.length===boxes.length &&
         raw.origins.every(k=>k===null || (Number.isInteger(k) && data.hints[k]))?
         raw.origins:boxes.map(()=>null);
-      notice("已恢复本标签页的未提交草稿");
+      notice("已恢复本机的未提交草稿");
     }
   } catch { /* 禁止浏览器存储时仍可正常手动保存。 */ }
   undoStack=JSON.stringify(boxes)===saved?[]:[{boxes:structuredClone(a.boxes),selected:-1,
@@ -598,5 +627,3 @@ window.addEventListener("message",e=>{
 });
 window.onresize=scheduleLayout;
 try {parent.addEventListener("resize",scheduleLayout);} catch {}
-send("componentReady",{apiVersion:1});
-send("setFrameHeight",{height:600});

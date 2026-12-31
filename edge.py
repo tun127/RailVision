@@ -96,31 +96,53 @@ def draw(image, boxes):
     return image
 
 
-def stream(engine, source, folder, limit=0, cooldown=5, save=False):
+def stream(engine, source, folder, limit=0, cooldown=5, save=False, *, cancel=None, pace=False, session=None):
     """按文件媒体时钟或直播单调时钟抑制同类重复提示，原图与检测结果分开存储。"""
     live = isinstance(source,int) or str(source).startswith(("rtsp://","rtsps://","http://","https://"))
+    if limit<0 or cooldown<0 or not np.isfinite(cooldown):
+        raise ValueError("帧数和冷却时间须为非负数")
     video = Path(folder).name
     if not live:
         digest = hashlib.sha256()
         with Path(source).open("rb") as handle:
             for block in iter(lambda:handle.read(1048576),b""):
+                if cancel is not None and cancel.is_set():
+                    return
                 digest.update(block)
         video = digest.hexdigest()
     folder = Path(folder)
     folder.mkdir(parents=True,exist_ok=False)
-    cap = cv2.VideoCapture(source)
+    # 开始采集前先登记所属数据集，异常退出也不会被其他库当成旧版记录。
+    if session is not None:
+        (folder/"session.json").write_text(json.dumps(session,ensure_ascii=False),encoding="utf8")
+    if live and not isinstance(source,int):
+        cap = cv2.VideoCapture(source,cv2.CAP_FFMPEG,[
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,8000,cv2.CAP_PROP_READ_TIMEOUT_MSEC,5000])
+    else:
+        cap = cv2.VideoCapture(source)
     writer = None
     try:
         if not cap.isOpened():
             raise ValueError("无法打开视频源，请检查设备或路径")
         hz = cap.get(cv2.CAP_PROP_FPS)
-        if not live and not hz > 0:
+        if not live and not (np.isfinite(hz) and hz>0):
             raise ValueError("视频缺少有效帧率")
+        total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        total = int(total) if not live and np.isfinite(total) and total>0 else 0
         recent, last = deque(maxlen=1000), {}
         start = time.monotonic()
         i = events = 0
         with (folder/"events.jsonl").open("w",encoding="utf8") as log:
             while not limit or i<limit:
+                # 文件回放按原视频时间推进，预览限速不计入单帧处理延迟。
+                if pace and not live:
+                    delay = max(0,start+i/hz-time.monotonic())
+                    if cancel is None:
+                        time.sleep(delay)
+                    else:
+                        cancel.wait(delay)
+                if cancel is not None and cancel.is_set():
+                    break
                 tick = time.monotonic()
                 ok, image = cap.read()
                 if not ok:
@@ -150,7 +172,8 @@ def stream(engine, source, folder, limit=0, cooldown=5, save=False):
                     writer.write(image)
                 i += 1
                 recent.append(times+[(time.monotonic()-tick)*1000])
-                stats = dict(frames=i,events=events,fps=round(i/(time.monotonic()-start),2))
+                stats = dict(frames=i,events=events,targets=len(boxes),total=total,
+                             seconds=round(now,3),fps=round(i/max(.000001,time.monotonic()-start),2))
                 yield image,boxes,stats
     finally:
         cap.release()

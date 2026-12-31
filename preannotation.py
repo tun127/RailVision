@@ -50,6 +50,8 @@ def predict(det, image, conf, nms, size):
     # 一次前向。只把达到用户阈值的目标用作预标注，空图单独提供待核查线索。
     raw, run = det.predict(image, min(conf, FLOOR), nms, size)
     boxes = [p for p in raw if p[5] > conf]
+    if "shapes" in run:
+        run["shapes"]=[{} for _ in boxes]
     run.update(conf=conf, source="SinghDevansh-2006/RailGuard", candidate_floor=min(conf, FLOOR))
     if not boxes and conf > FLOOR:
         run["weak_candidates"] = [p for p in raw if FLOOR <= p[5] < conf]

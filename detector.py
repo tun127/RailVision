@@ -19,7 +19,7 @@ RAIL = ["spalling", "wheel burn", "squat"]
 
 
 class Detector:
-    def __init__(self, path):
+    def __init__(self, path, multitask=False):
         import torch
         from ultralytics import YOLO
 
@@ -32,7 +32,7 @@ class Detector:
             self.model = railguard.load_detector(raw, BASE / "models/rail_s512.pt")
         else:
             self.model = YOLO(str(self.path.resolve()))
-        if self.model.task != "detect":
+        if self.model.task != "detect" and not (multitask and self.model.task in {"segment","pose","classify"}):
             raise ValueError("仅支持 detect 目标检测模型")
         self.names = list(self.model.names.values())
         self.device = "cuda:0" if torch.cuda.is_available() else "cpu"
@@ -48,10 +48,31 @@ class Detector:
             pred = [
                 [int(c), *box, float(s)]
                 for c, box, s in zip(b.cls.tolist(), b.xywhn.tolist(), b.conf.tolist())
-            ]
+            ] if b is not None else []
+            shapes = []
+            if result.probs is not None:
+                score = float(result.probs.top1conf)
+                if score>=conf:
+                    pred = [[int(result.probs.top1),.5,.5,1.,1.,score]]
+                    shapes = [{"classify":True}]
+            elif result.masks is not None:
+                from annotations import envelope
+                pairs = []
+                for box,poly in zip(pred,result.masks.xyn):
+                    pts = poly.clip(0,1).tolist()
+                    if len(pts)<3:
+                        raise ValueError("模型返回退化轮廓")
+                    pairs.append(envelope(box[0],pts)+[box[5]])
+                    shapes.append(dict(polygon=pts))
+                pred = pairs
+            elif result.keypoints is not None:
+                kp = result.keypoints
+                for i,pts in enumerate(kp.xyn.clamp(0,1).tolist()):
+                    scores = kp.conf[i].tolist() if kp.conf is not None else [1.]*len(pts)
+                    shapes.append(dict(pose=[[x,y,2 if s>=.5 else 0] for (x,y),s in zip(pts,scores)]))
             elapsed = (time.perf_counter() - start) * 1000
             return pred, dict(
-                model=self.path.name,
+                model=self.path.name,task=self.model.task,shapes=shapes or [{} for _ in pred],speed=result.speed,
                 sha256=self.sha,
                 device=self.device,
                 conf=conf,

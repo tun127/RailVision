@@ -85,6 +85,7 @@ class Consensus:
             views=views, trace=trace, raw_conf=.01, cluster=.5,
             sources=[dict(model=m.path.name, flip=f) for m in self.models for f in (False,True)],
         )
+        meta.pop("shapes",None)
         meta.pop("sha256", None)
         return pred, meta
 

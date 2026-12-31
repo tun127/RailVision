@@ -122,16 +122,46 @@ def audit_pairs(pred, gt, threshold=.1):
     return [(int(i), int(j), float(overlap[i,j])) for i,j in zip(a,b) if valid[i,j]]
 
 
+class HashIndex:
+    """汉明距离 BK 树。三角不等式剪枝，同指纹只保留首个样本。"""
+    def __init__(self, radius):
+        self.radius = radius
+        self.tree = None
+
+    def add(self, h, idx):
+        if self.tree is None:
+            self.tree = (h,idx,{})
+            return
+        node = self.tree
+        while True:
+            d = (node[0]^h).bit_count()
+            if not d:
+                return
+            if d not in node[2]:
+                node[2][d]=(h,idx,{})
+                return
+            node = node[2][d]
+
+    def matches(self,h):
+        stack = [self.tree] if self.tree else []
+        while stack:
+            other,idx,children = stack.pop()
+            d = (h^other).bit_count()
+            if d<=self.radius:
+                yield d,idx
+            stack.extend(child for edge,child in children.items() if abs(d-edge)<=self.radius)
+
+
 def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
     from triage import phase, mandatory
-    seen, hashes = {}, []
+    seen, hashes = {}, HashIndex(cfg["near"])
     for r in rows:
         f = r["info"]
         # 审核时只需当前图的质检结果，前图仅用于重复比对，避免每次切图都跑全库两两比较。
         if only_id is not None and r["id"] != only_id:
             if f["width"] and f["sha"] not in seen:
                 seen[f["sha"]] = r["id"]
-                hashes.append((f["ph"], r["id"]))
+                hashes.add(f["ph"], r["id"])
             continue
         boxes, pred = r["boxes"], r["pred"]
         issues = list(r["errors"])
@@ -146,11 +176,11 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
                 flag("完全重复", f'同 #{seen[f["sha"]]}')
             else:
                 dist, ref = min(
-                    (((f["ph"] ^ h).bit_count(), k) for h, k in hashes), default=(65, 0)
+                    hashes.matches(f["ph"]), default=(65, 0)
                 )
                 if dist <= cfg["near"]:
                     flag("近似重复", f"与 #{ref} 汉明距离 {dist}")
-                hashes.append((f["ph"], r["id"]))
+                hashes.add(f["ph"], r["id"])
                 seen[f["sha"]] = r["id"]
             if f["blur"] < cfg["blur"]:
                 flag("疑似模糊", f'拉普拉斯方差 {f["blur"]}')
@@ -158,16 +188,26 @@ def inspect(rows, cfg=DEFAULT, weights=WEIGHTS, only_id=None):
                 flag("亮度异常", f'灰度均值 {f["light"]}')
             if min(f["width"], f["height"]) < cfg["short"]:
                 flag("分辨率异常", f'{f["width"]} × {f["height"]}')
+        if f.get("roi"):
+            roi = f["roi"]
+            if roi["blur"]<cfg["blur"]:
+                flag("疑似模糊","ROI 局部清晰度过低")
+            if roi["light"]<cfg["dark"] or roi["dark"]>.5:
+                flag("亮度异常","ROI 欠曝")
+            if roi["light"]>cfg["bright"] or roi["bright"]>.5:
+                flag("亮度异常","ROI 过曝")
         tiny = 0
         for i, b in enumerate(boxes, 1):
             if b[3] * b[4] < cfg["small"]:
                 tiny += 1
                 flag("小目标", f"框 {i} · 面积占比 {b[3]*b[4]:.3%}")
+        shapes = f.get("shapes") or [{} for _ in boxes]
         for (i, a), (j, b) in combinations(enumerate(boxes, 1), 2):
             v = iou(a, b)
+            same_shape = all(shapes[i-1].get(k)==shapes[j-1].get(k) for k in ("polygon","pose"))
             if v >= cfg["overlap"] or v >= 0.999:
                 flag(
-                    "重复框" if v >= 0.999 and a[0] == b[0] else "高重叠",
+                    "重复框" if same_shape and v >= 0.999 and a[0] == b[0] else "高重叠",
                     f"框 {i} / {j} · IoU {v:.3f}",
                 )
         for i, p in enumerate(pred, 1):

@@ -3,7 +3,21 @@ import importlib
 from pathlib import Path
 import sys
 
-from detector import BASE
+BASE = Path(__file__).resolve().parent
+
+
+def check_workbench_imports():
+    """提前加载工作台首屏依赖，发现混装版本时不打开空白或报错窗口。"""
+    try:
+        from clues import suggestions
+        from preannotation import DIGESTS, FLOOR
+        from review_flow import apply_action
+        from workbench import monitor
+    except ImportError as exc:
+        raise RuntimeError(
+            "工作台组件缺失或版本不一致，请使用同一版本的完整源码。"
+            f"原始错误：{exc}"
+        ) from exc
 
 
 def check():
@@ -12,6 +26,11 @@ def check():
             sys.path.append(str(BASE/directory))
     errors = []
     print(sys.version)
+    try:
+        check_workbench_imports()
+        print("RailVision startup imports OK")
+    except Exception as exc:
+        errors.append(("RailVision", str(exc)))
     for name in ("torch","torchvision","ultralytics","cv2","numpy","scipy","streamlit","onnx","onnxruntime"):
         try:
             m = importlib.import_module(name)

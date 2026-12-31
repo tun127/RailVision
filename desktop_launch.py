@@ -160,8 +160,11 @@ def offline_only(event, args):
 
 
 def run():
+    from check_env import check_workbench_imports
     from streamlit.web import cli
 
+    # Streamlit 健康检查只代表服务在线。首屏模块必须也能在当前环境导入。
+    check_workbench_imports()
     with socket.socket() as s:
         # 浏览器草稿按来源隔离，优先使用固定回环端口。
         try:

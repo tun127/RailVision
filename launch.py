@@ -30,6 +30,8 @@ def open_browser():
 
 
 if __name__ == "__main__":
+    from check_env import check_workbench_imports
+    check_workbench_imports()
     if not os.environ.get("RV_NO_BROWSER"):
         threading.Thread(target=open_browser, daemon=True).start()
     sys.argv = ["streamlit", "run", "app.py", "--server.port", str(port), "--server.address", host]

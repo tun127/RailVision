@@ -9,7 +9,7 @@ import os
 import streamlit as st
 
 from annotations import attributes, interpolate
-from data_engine import FIELDS, frames, version, sift_score
+from data_engine import SAMPLE_VIDEO, FIELDS, frames, version, sift_score
 from exchange import FORMATS, archive, read_dataset
 
 
@@ -172,7 +172,9 @@ def monitor(lib,sid,names):
         st.info("先生成设备包。没有对应权重的业务只能手动标注。")
         return
     model = st.selectbox("设备包",sorted(options,reverse=True))
-    source = st.text_input("视频文件路径或摄像头编号",placeholder="本机 MP4 路径，或 0")
+    sample = Path("runtime/rail20.avi")
+    demo = sample.is_file() and st.checkbox("使用钢轨样例回放（20 张实图合成，非现场视频）",value=names==["spalling","wheel burn","squat"])
+    source = str(sample) if demo else st.text_input("视频文件路径或摄像头编号",placeholder="本机 MP4 路径，或 0")
     limit = st.number_input("验证帧数上限",1,5000,100)
     cooldown = st.number_input("同类提示冷却秒数",0.,3600.,5.)
     if st.button("开始本机验证",disabled=not source):
@@ -186,6 +188,7 @@ def monitor(lib,sid,names):
                 preview.image(frame,channels="BGR",width=760)
         st.success(str(folder.resolve()))
         st.json(stats)
+    imported = {p["name"] for p in lib.projects(sid)}
     for folder in sorted(events_dir.glob("*"),reverse=True)[:5]:
         log = folder/"events.jsonl"
         if not log.exists() or not log.stat().st_size:
@@ -201,13 +204,16 @@ def monitor(lib,sid,names):
             im = decode((folder/Path(preview_event["image"]).name).read_bytes())
             if im is not None:
                 st.image(draw(im,preview_event["boxes"]),channels="BGR",width=640)
+            if "设备事件 "+folder.name in imported:
+                st.caption("本批已导入，请到标注审核打开同名项目。")
+                continue
             if st.button("导入告警原图及预测",key=str(folder)):
                 meta = next((json.loads(p.with_suffix(".json").read_bytes()) for p in options
                              if json.loads(p.with_suffix(".json").read_bytes())["sha256"]==events[0]["sha256"]),None)
                 if not meta or meta["names"]!=names:
                     raise ValueError("原模型清单缺失或类别不符")
                 ids = lib.add_ids(sid,((e["image"],(folder/Path(e["image"]).name).read_bytes(),None,
-                    dict(video=e.get("video",folder.name),frame=e["frame"],seconds=e["seconds"])) for e in events))
+                    dict(video=e.get("video",folder.name),validation_only=e.get("video")==SAMPLE_VIDEO,frame=e["frame"],seconds=e["seconds"])) for e in events))
                 rows = [lib.sample(sid,i) for i in ids]
                 for r,e in zip(rows,events):
                     lib.update(r,e["boxes"],run=dict(model="ONNX",sha256=e["sha256"],time=e["utc"]))

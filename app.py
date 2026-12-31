@@ -302,7 +302,7 @@ def example_digests():
 
 def includes_examples(records):
     digests = example_digests()
-    return any(r["info"]["sha"] in digests for r in records)
+    return any(r["info"].get("validation_only") or r["info"]["sha"] in digests for r in records)
 
 
 def manage():

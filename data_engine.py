@@ -15,6 +15,8 @@ TEMPLATES = {
     "铁路货运": ["车厢","车门关闭","车门开启","车门松动","车门破损","车厢破损",
                 "螺栓","锁扣","部件缺失","部件异常","货物异常","货物散落"],
 }
+# 内置回放由公开验证图重编码。帧的文件摘要已改变，按原视频追溯。
+SAMPLE_VIDEO = "a6c088041b4b0ee51270fae9a2d6db19b74405b9feca4cf0a06875ff032a8abc"
 FIELDS = {"line":"线路","device":"设备","train":"车次","date":"采集时间","video":"视频来源","parent":"增强原图组"}
 
 
@@ -46,7 +48,7 @@ def frames(path, interval=1., distance=4, limit=0):
                 continue
             prev = h
             yield (f"{source.stem}_{i:09}.png",cv2.imencode(".png",im)[1].tobytes(),None,
-                   dict(video=sha.hexdigest(),filename=source.name,frame=i,seconds=i/fps,sequence=sequence))
+                   dict(video=sha.hexdigest(),validation_only=sha.hexdigest()==SAMPLE_VIDEO,filename=source.name,frame=i,seconds=i/fps,sequence=sequence))
             saved += 1
             if limit and saved>=limit:
                 break
@@ -122,7 +124,7 @@ def partition(rows, fields=(), near=5, frozen=None):
 
 
 def version(lib,sid,rows,fields,name,near):
-    if not name.strip() or not rows or any(r["state"]!="已确认" or r.get("blocked") for r in rows):
+    if not name.strip() or not rows or any(r["state"]!="已确认" or r.get("blocked") or r["info"].get("validation_only") for r in rows):
         raise ValueError("请命名版本并先确认样本")
     frozen, history = {}, {}
     for old, in lib.db.execute("select manifest from versions where sid=?",(sid,)):

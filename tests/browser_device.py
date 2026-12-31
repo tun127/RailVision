@@ -13,6 +13,10 @@ def verify(page,url,output,root):
     def click(label):
         page.get_by_role("button",name=label).first.click()
     click("视频与设备")
+    page.get_by_text("验证帧数上限").first.wait_for()
+    sample = page.get_by_text("使用钢轨样例回放",exact=False)
+    if sample.count():
+        sample.first.click()
     box = page.get_by_role("textbox",name="视频文件路径或摄像头编号")
     box.fill(os.environ["RV_TEST_VIDEO"])
     box.press("Tab")

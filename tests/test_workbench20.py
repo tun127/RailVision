@@ -71,6 +71,10 @@ class Workbench(unittest.TestCase):
         self.lib.update(row,[],True)
         v = version(self.lib,1,inspect(self.lib.rows(1)),[],"一",4)
         self.assertEqual(v[0]["split"],"train")
+        rows = inspect(self.lib.rows(1))
+        rows[0]["info"]["validation_only"]=True
+        with self.assertRaises(ValueError):
+            version(self.lib,1,rows,[],"不能回训",4)
 
     def test_hash(self):
         index = HashIndex(5)
